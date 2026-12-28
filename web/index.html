@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="app.title">Recto</title>
+<!-- exe 属性、开始菜单、安装包、浏览器标签页共用这一份图标 -->
+<link rel="icon" href="/icon.ico">
+<!-- KaTeX 0.19.0（MIT，见 /vendor/katex/LICENSE）。本地内置，不依赖 CDN：
+     这个应用离线可用，数学公式必须和软件一起装进来。 -->
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/layout.css">
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <!-- 左：目录（兼将来的搜索框与摘录本） -->
+  <aside class="pane pane--toc">
+    <div class="toc__head">
+      <button class="toc__back" id="back-to-shelf" hidden data-i18n="toc.backToShelf">← 书架</button>
+      <div class="toc__book" id="book-title" data-i18n="toc.loading">载入中…</div>
+      <!-- 书架按 AI 来源筛选：只在书架态显示（CSS 用 body.is-shelf 控制）。 -->
+      <div class="shelf-filter" id="shelf-filter"></div>
+      <div class="toc__meta" id="book-meta"></div>
+      <!-- 书架态的高频动作：两行两列（2×2）。
+           低频动作（移书 / 拆章 / 合并）在右键里，不放这里。 -->
+      <div class="shelf-tools shelf-tools--grid" id="shelf-tools" hidden>
+        <button class="shelf-tool" id="new-chat" type="button"
+          data-i18n-title="shelf.newChatHint">
+          <span data-i18n="shelf.newChat">＋ 新对话</span><span
+            class="shelf-tool__caret" aria-hidden="true">▾</span>
+        </button>
+        <button class="shelf-tool" id="new-group" type="button" data-i18n="shelf.newGroup">＋ 新建分组</button>
+        <button class="shelf-tool" id="import-file-btn" type="button" data-i18n="shelf.import">导入…</button>
+        <button class="shelf-tool" id="bookmark-btn" type="button" data-i18n="shelf.bookmarkImport">书签导入…</button>
+        <!-- 隐藏的原生文件选择器。选中后由 importer.js 直接当请求体传上去。 -->
+        <input type="file" id="import-file" accept=".json,.zip,application/json,application/zip" hidden>
+      </div>
+      <!-- 阅读态才有：按书触发 AI 重新分章。书架态隐藏 ——
+           它是"改结构"的动作，不该出现在还没打开任何书的时候。 -->
+      <div class="shelf-tools" id="read-tools" hidden>
+        <button class="shelf-tool" id="ai-rechapter" type="button" data-i18n="shelf.aiRechapter">AI 重新分章</button>
+      </div>
+    </div>
+    <!-- 辅导模式的学习计划。放在目录上面：它和目录一样是导航，
+         而且必须常驻 —— 用户随时该看到自己学到第几步。 -->
+    <div class="tutor-plan" id="tutor-plan" hidden></div>
+    <nav class="toc__list" id="toc"></nav>
+    <div class="annlist" id="ann-list" hidden></div>
+    <!-- 批注清单的入口：书架态和阅读态都在同一位置。
+         清单是「导航」，放左栏最自然；也避免再加一个顶部按钮。 -->
+    <button class="toc__catalog" id="ann-catalog" type="button">
+      <span class="toc__catalogmark" aria-hidden="true">☰</span>
+      <span data-i18n="catalog.open">批注清单</span>
+    </button>
+    <div class="toc__foot" id="toc-foot">
+      <span class="toc__foottext" id="toc-foot-text"></span>
+      <button class="toc__update" id="update-check" type="button"
+        data-i18n="settings.checkUpdate"
+        data-i18n-title="settings.checkUpdate">检查更新</button>
+    </div>
+  </aside>
+
+  <!-- 中：书页。
+       .sheet 是「一张纸」—— 滚动模式下它不约束任何东西，
+       翻页模式下它的宽高被钉死，窗口变化时整张纸等比缩放（不重排）。 -->
+  <main class="pane pane--paper" id="scroller">
+    <div class="sheet" id="sheet">
+      <div class="running-head" id="running-head">—</div>
+      <article class="paper" id="paper"></article>
+      <div class="running-foot">
+        <div class="progress"><div class="progress__bar" id="pbar"></div></div>
+        <div class="progress__label" id="plabel"></div>
+      </div>
+    </div>
+
+    <!-- 翻页按钮：贴着中间栏的右边界、竖直居中 ——
+         那里正好是"纸的外侧"，翻页的手伸过去最自然。 -->
+    <div class="page-nav" id="page-nav" hidden>
+      <button class="btn" id="page-prev" title="上一页（←）" data-i18n-title="page.prev">‹</button>
+      <button class="btn" id="page-next" title="下一页（→ 或空格）" data-i18n-title="page.next">›</button>
+    </div>
+  </main>
+
+  <!-- 书内对话的输入框：在纸的下方、中栏之内。
+       它不盖住正文 —— 桌子变高一点，纸就矮一点，阅读区不会被遮。
+       书架态整条隐藏（见 layout.css 的 body.is-shelf）。 -->
+  <form class="composer" id="composer" hidden>
+    <div class="composer__box" id="composer-box">
+      <!-- 待发送的图片/文件缩略图。有附件才出现，没有就完全不占高度。 -->
+      <div class="composer__attachments" id="composer-attachments" hidden></div>
+      <textarea class="composer__input" id="composer-input" rows="1"
+        placeholder="继续和这本书对话…（Enter 发送，Shift+Enter 换行）"
+        data-i18n-placeholder="composer.placeholder"></textarea>
+      <div class="composer__hint" id="composer-hint" hidden></div>
+      <div class="composer__actions">
+        <span class="composer__status" id="composer-status"></span>
+        <span class="composer__mode" id="composer-mode" hidden
+          data-i18n="composer.tutorMode">辅导模式</span>
+        <span class="composer__limit" id="composer-limit"
+          data-i18n="composer.attachLimit">最多 4 个附件（文件最多 3 个）</span>
+        <button class="composer__attach" id="composer-attach" type="button"
+          title="添加图片或文件（最多 4 个附件，其中文件最多 3 个；也可以直接粘贴或拖进来）"
+          data-i18n-title="composer.attachTitle">＋</button>
+        <input type="file" id="composer-file" multiple hidden
+          accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.xlsx,.pptx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.log,.xml,.yaml,.yml,.ini,.toml,.tex,.py,.js,.mjs,.ts,.tsx,.jsx,.java,.c,.cc,.cpp,.h,.hpp,.cs,.go,.rs,.rb,.php,.swift,.kt,.sql,.sh,.bat,.ps1">
+        <button class="composer__stop" id="composer-stop" type="button" hidden data-i18n="composer.stop">停止</button>
+        <button class="composer__send" id="composer-send" type="submit" data-i18n="composer.send">发送</button>
+      </div>
+    </div>
+  </form>
+
+  <!-- 右：页边栏。装代码卡片、文件改动、批注。
+       宽度由 JS 自动分配（railwidth.js），没有手动拖拽的把手。 -->
+  <aside class="pane pane--rail" id="rail">
+    <div class="rail__head">
+      <!-- 搜索放在页边栏上方：它的结果比目录更宽、更需要横向空间 -->
+      <div class="rail__searchrow">
+        <input class="rail__search" id="search" type="search" autocomplete="off"
+          placeholder="搜索全书架" data-i18n-placeholder="rail.searchPlaceholder">
+        <!-- 搜索范围筛选：点开是 分组 → 书 → 章节 的勾选树 -->
+        <button class="rail__scope-btn" id="search-scope-btn" type="button"
+          aria-haspopup="true" aria-expanded="false"
+          title="搜索范围" aria-label="搜索范围" data-i18n-title="search.filterTitle">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none"
+            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 3.5h11L9.5 8v3.6l-3 1.4V8z"/>
+          </svg>
+        </button>
+      </div>
+      <div class="rail__scope" id="search-scope" hidden></div>
+    </div>
+    <div class="rail__body" id="rail-body">
+      <p class="rail__empty" data-i18n="rail.empty">点正文里的卡片，内容会在这里展开。</p>
+    </div>
+  </aside>
+
+</div>
+
+<!-- 浮动小控件 -->
+<div class="controls">
+  <!-- 未激活时才显示（main.js 控制），点击直接打开设置里的授权区。 -->
+  <button class="btn btn--license" id="license-badge" type="button" hidden
+    title="点击激活授权码" data-i18n="controls.licenseInactive"
+    data-i18n-title="controls.licenseTitle">未激活</button>
+  <!-- 设置是低频但全局的动作：任何状态下都该够得着，所以放浮动控件里。 -->
+  <button class="btn" id="settings-btn" type="button" title="AI 服务设置"
+    data-i18n="controls.settings" data-i18n-title="controls.settingsTitle">设置</button>
+  <button class="btn" id="mode-toggle" title="在滚动 / 翻页之间切换"
+    data-i18n="controls.toPage" data-i18n-title="controls.modeTitle">翻页</button>
+  <button class="btn" id="fs-down" title="缩小字号" data-i18n-title="controls.fontDown">A−</button>
+  <button class="btn" id="fs-up" title="放大字号" data-i18n-title="controls.fontUp">A＋</button>
+</div>
+
+<!-- 末尾的 ?v= 只是用来"换个 URL"，让浏览器没法复用旧的模块缓存。
+     改了前端文件、刷新又看不到效果时，把这里的 v 和 main.js 里 marks.js 的 v 一起加一。 -->
+<!-- 必须先于 main.js：md.js 渲染时**同步**读 window.katex。
+     ⚠ 不能加 defer：实测模块脚本可能先于 defer 脚本执行，此时
+     inlineHtml 会认为 KaTeX 不存在，公式就只剩纯文本。KaTeX 是本地
+     文件，同步加载多几百毫秒，换所有界面公式稳定，值得。 -->
+<script src="/vendor/katex/katex.min.js"></script>
+<script type="module" src="/js/main.js?v=107"></script>
+</body>
+</html>

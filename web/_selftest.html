@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>JS 自测</title>
+<style>
+  body { font: 13px/1.7 ui-monospace, Consolas, monospace; padding: 16px; }
+  .ok   { color: #1a7f37; }
+  .fail { color: #b42318; font-weight: 700; }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+</style>
+</head>
+<body>
+<pre id="out">running…</pre>
+<script type="module">
+import { makeAnchor, parseAnchor, captureQuote, resolve,
+         rawBlockId, anchorBlock, normalizeAnchor } from '/js/anchor.js?v=43';
+
+const lines = [];
+let bad = 0;
+const check = (cond, label, detail) => {
+  if (!cond) bad++;
+  lines.push(`[${cond ? ' OK ' : 'FAIL'}] ${label}${detail ? '   ' + detail : ''}`);
+};
+const head = (s) => { lines.push('', '== ' + s + ' =='); };
+
+// 造一个"文档"：锚点 -> 该段纯文本
+const doc = (pairs) => new Map(Object.entries(pairs));
+
+head('锚点格式');
+check(makeAnchor('u-1:2', 5) === 'u-1:2.5', '拼出 uuid:块.段', makeAnchor('u-1:2', 5));
+const p = parseAnchor('4b863d6e-x:2.5');
+check(p && p.blockId === '4b863d6e-x:2' && p.sub === 5, '拆回块 id 和段序号',
+  JSON.stringify(p));
+check(parseAnchor('坏锚点') === null, '坏格式返回 null');
+check(parseAnchor('u-1:2') === null, '缺段序号的返回 null');
+
+head('块 ID 归一化（阶段 2：标注只存原始 ID）');
+check(rawBlockId('abcd1234:uuid-1:2') === 'uuid-1:2', '剥掉 8 位会话前缀',
+  rawBlockId('abcd1234:uuid-1:2'));
+check(rawBlockId('uuid-1:2') === 'uuid-1:2', '无前缀时原样返回');
+check(rawBlockId('composite-landing2:uuid:1') === 'composite-landing2:uuid:1',
+  '非 8 位十六进制前缀不动');
+check(anchorBlock('abcd1234:uuid-1:2.5') === 'uuid-1:2',
+  '锚点 → 原始块 ID', anchorBlock('abcd1234:uuid-1:2.5'));
+check(normalizeAnchor('abcd1234:uuid-1:2.5') === 'uuid-1:2.5',
+  '锚点归一化保留段序号', normalizeAnchor('abcd1234:uuid-1:2.5'));
+check(makeAnchor('abcd1234:uuid-1:2', 5) === 'uuid-1:2.5',
+  'makeAnchor 顺手剥前缀');
+
+head('内容引用 captureQuote');
+const text = '零一二三四五六七八九十一二三四五六七八九十';
+const q = captureQuote(text, 3, 6, 2);
+check(q.exact === '三四五', 'exact 是选中的那段', q.exact);
+check(q.prefix === '一二', 'prefix 是前面 2 字', q.prefix);
+check(q.suffix === '六七八'.slice(0, 2) + '八'.slice(0, 0) || q.suffix.length === 2,
+  'suffix 是后面 2 字', q.suffix);
+
+head('解析：位置还作数');
+{
+  const t = '前面的话，中间要标的部分，后面的话';
+  const ann = { anchor: 'u-1:0.0', offset: 5, length: 7, quote: captureQuote(t, 5, 12) };
+  const r = resolve(ann, doc({ 'u-1:0.0': t }));
+  check(r.state === 'found' && r.moved === false && r.offset === 5, '原地命中', JSON.stringify(r));
+}
+
+head('解析：位置失效，但同一段里还能找到（渲染器改了 / 前面插了字）');
+{
+  const t = '前面插进来一段新话。前面的话，中间要标的部分，后面的话';
+  const ann = { anchor: 'u-1:0.0', offset: 5, length: 7, quote: captureQuote('前面的话，中间要标的部分，后面的话', 5, 12) };
+  const r = resolve(ann, doc({ 'u-1:0.0': t }));
+  // '前面插进来一段新话。' 是 10 个字，再加 '前面的话，' 5 个 → 偏移 15
+  check(r.state === 'found' && r.offset === 15, '按内容找回，偏移更新到 15', JSON.stringify(r));
+}
+
+head('解析：整段挪到别的地方了');
+{
+  const t = '中间要标的部分';
+  const ann = { anchor: 'u-1:0.0', offset: 3, length: 7, quote: captureQuote(t, 0, 7) };
+  const r = resolve(ann, doc({ 'u-1:9.3': t }));
+  check(r.state === 'found' && r.moved === true && r.anchor === 'u-1:9.3',
+    '跨段找回并重新落锚', JSON.stringify(r));
+}
+
+// ⚠ 下面两个用例必须把 anchor 指向一个**不存在的位置**，
+// 否则 resolve 的第一步（"位置还作数就用位置"）就返回了，
+// 根本走不到内容检索那条路 —— 测了个假的。
+head('解析：多段都有同样的字 —— 靠前后文消歧');
+{
+  const a = '甲甲甲甲的重复内容，这里是第一处；（上下文甲）';
+  const b = '乙乙乙乙的重复内容，这里是第一处；（上下文乙）';
+  const qa = captureQuote(a, a.indexOf('重复内容'), a.indexOf('重复内容') + 4);
+  const ann = { anchor: 'u-1:99.0', offset: 0, length: 4, quote: qa };
+  const r = resolve(ann, doc({ 'u-1:0.0': a, 'u-1:1.0': b }));
+  check(r.state === 'found' && r.anchor === 'u-1:0.0' && r.moved === true,
+    '前文对得上的那个胜出', JSON.stringify(r));
+}
+
+head('解析：多段都命中且前后文也分不出来 —— 报 Ambiguous，不猜');
+{
+  const x = '同样的句子在这里。';
+  const y = '同样的句子在这里。';
+  const ann = { anchor: 'u-1:99.0', offset: 0, length: 4, quote: captureQuote(x, 0, 4) };
+  const r = resolve(ann, doc({ 'u-1:0.0': x, 'u-1:1.0': y }));
+  check(r.state === 'ambiguous' && r.candidates.length === 2, '不猜，交给人', JSON.stringify(r));
+}
+
+head('解析：位置作数时**优先信位置**（哪怕同样的字在别处也有）');
+{
+  const x = '同样的句子在这里。';
+  const y = '同样的句子在这里。';
+  const ann = { anchor: 'u-1:1.0', offset: 0, length: 4, quote: captureQuote(x, 0, 4) };
+  const r = resolve(ann, doc({ 'u-1:0.0': x, 'u-1:1.0': y }));
+  check(r.state === 'found' && r.anchor === 'u-1:1.0' && r.moved === false,
+    '信位置，不去猜', JSON.stringify(r));
+}
+
+head('解析：内容没了 —— 报 Orphaned（而不是丢掉）');
+{
+  const ann = { anchor: 'u-1:0.0', offset: 0, length: 4, quote: captureQuote('已经不存在了', 0, 6) };
+  const r = resolve(ann, doc({ 'u-1:0.0': '完全不一样的文字' }));
+  check(r.state === 'orphaned', '标成待重锚', JSON.stringify(r));
+}
+
+const out = document.getElementById('out');
+out.innerHTML = lines.join('\n').replace(/\[ OK \]/g, '<span class="ok">[ OK ]</span>')
+  .replace(/\[FAIL\]/g, '<span class="fail">[FAIL]</span>');
+if (bad) lines.unshift(`✗ ${bad} 项未通过`);
+else lines.unshift('✓ 全部通过');
+document.title = bad ? `FAIL ${bad}` : 'OK';
+</script>
+</body>
+</html>

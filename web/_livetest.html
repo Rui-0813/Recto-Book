@@ -1,0 +1,1072 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>live 前端自测</title>
+<style>
+  body { font-family: system-ui, sans-serif; padding: 20px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- KaTeX：选中公式时「给人看的文本」要把 MathML 副本还原成 $TeX$，
+     这条测试需要真的渲染一次公式。 -->
+<script src="/vendor/katex/katex.min.js"></script>
+<!-- 零依赖的模块级自测：不需要 Node / npm。
+     用无头 Edge 打开，等 virtual-time-budget 到点后 dump DOM，
+     看 #out 的 data-result。
+     跑法见 tools/frontend_check.py。 -->
+<h1>书内对话前端自测</h1>
+<pre id="out" data-result="RUNNING">running…</pre>
+
+<script type="module">
+import {
+  renderReader, renderChapterStart, appendUnit, pointsForUnit,
+} from '/js/reader.js?v=58';
+import { setReadOnly, refreshIndex, locateSelection } from '/js/marks.js?v=58';
+import { createLive } from '/js/live.js?v=7';
+import { createTutorPlan } from '/js/tutorplan.js?v=3';
+import { initI18n, t } from '/js/i18n.js?v=5';
+import { renderMarkdown, sanitizeMermaid } from '/js/md.js?v=54';
+import { renderShelf, setAiFilter, aiFilterOptions, filterRowVisible,
+         TRASH_FILTER } from '/js/shelf.js?v=60';
+import { installSearchScope } from '/js/scope.js?v=2';
+
+// 章首编号现在是翻译过的（"第 5 章" / "Chapter 5"），所以：
+//   1. 先把字典读进来（否则 t() 只会返回键名）
+//   2. 断言用 t() 算出来的期望值，不写死某一种语言
+await initI18n();
+
+// 出错时把原因写在页面上，否则无头浏览器只会留下一个 RUNNING。
+window.addEventListener('error', (e) => {
+  document.getElementById('out').textContent = 'ERR ' + (e.message || e);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  document.getElementById('out').textContent =
+    'REJECT ' + ((r && r.stack) || (r && r.message) || r);
+});
+
+const lines = [];
+function check(cond, label) {
+  lines.push((cond ? 'OK   ' : 'FAIL ') + label);
+}
+function flush(result) {
+  const out = document.getElementById('out');
+  out.textContent = lines.join('\n');
+  out.dataset.result = result;
+  document.title = 'live-selftest-' + result;
+}
+function finish() {
+  flush(lines.every((l) => l.startsWith('OK')) ? 'PASS' : 'FAIL');
+}
+
+const host = document.createElement('div');
+document.body.append(host);
+
+// ── 1. 整本渲染：字符起点 / 章首 / 测量点 ─────────────────────────
+const payload = {
+  chapters: [{ index: 0, title: '第一章', start_index: 0 }],
+  units: [
+    { block_id: 'a1:0', kind: 'text', role: 'human', placement: 'prose',
+      card: '', text: '第一问', tool: '', input: {}, images: [], ts: '' },
+    { block_id: 'a1:1', kind: 'text', role: 'assistant', placement: 'prose',
+      card: '', text: '第一段\n\n第二段', tool: '', input: {}, images: [], ts: '' },
+  ],
+  total_chars: 3 + 7,
+};
+
+const points = renderReader(host, payload, { onCard() {} });
+check(host.querySelectorAll('[data-block-id]').length === 2, '整本渲染出 2 个单元');
+check(host.querySelector('.chapter-start') != null, '章首标记被渲染');
+check(payload.units[0]._charStart === 0, '第一个单元 _charStart=0');
+check(payload.units[1]._charStart === 3, '第二个单元 _charStart=3');
+check(payload.units[1]._mdEl != null, 'AI 正文有 mdEl');
+check(payload.units[0]._mdEl === null, '人话没有 mdEl');
+check(points.length > 2, '测量点细到段落', String(points.length));
+check(points.some((p) => p.el.hasAttribute('data-off')), '测量点含 data-off 子块');
+
+
+// ── 2. 增量追加 ───────────────────────────────────────────────────
+const u = {
+  block_id: 'a1:2', kind: 'text', role: 'assistant', placement: 'prose',
+  card: '', text: '新回答\n\n第二段', tool: '', input: {}, images: [], ts: '',
+};
+u._charStart = 100;
+const added = appendUnit(host, u, 2, { onCard() {} });
+check(host.lastElementChild === u._el, 'appendUnit 把节点放到末尾');
+check(u._el.dataset.blockId === 'a1:2', 'data-block-id 原样写入');
+check(u._el.dataset.unit === '2', 'data-unit 是单元序号');
+check(added.length >= 2, '增量单元也有段落级测量点', String(added.length));
+
+const before = pointsForUnit(u, u._el).length;
+const extra = document.createElement('p');
+extra.dataset.off = '20';
+u._mdEl.append(extra);
+const after = pointsForUnit(u, u._el).length;
+check(after === before + 1, '正文变长后测量点跟着增长', `${before} → ${after}`);
+
+const head = renderChapterStart({ index: 4, title: '新的章' });
+check(head.dataset.chapter === '4'
+      && head.textContent.includes(t('reader.chapter', { n: 5 })),
+      'renderChapterStart 序号从 1 开始显示');
+
+// ── 3. marks：流式期间可以关闸 / 重画空标注 ────────────────────────
+setReadOnly(true);
+setReadOnly(false);
+check(true, 'setReadOnly 可调用');
+const st = refreshIndex(host);
+check(st && st.found === 0, 'refreshIndex 在空标注下返回统计');
+
+// ── 4. live.js：NDJSON 半行拼接 + 停止按钮 ────────────────────────
+const form = document.createElement('form');
+const input = document.createElement('textarea');
+const send = document.createElement('button');
+const stop = document.createElement('button');
+const status = document.createElement('span');
+const attach = document.createElement('button');
+const fileInput = document.createElement('input');
+fileInput.type = 'file';
+const attachments = document.createElement('div');
+const hint = document.createElement('div');
+form.append(attachments, input, hint, attach, fileInput, stop, send, status);
+document.body.append(form);
+
+const enc = new TextEncoder();
+function streamOf(parts) {
+  return new ReadableStream({
+    start(c) {
+      for (const p of parts) c.enqueue(enc.encode(p));
+      c.close();
+    },
+  });
+}
+
+const calls = [];
+const NDJSON = [
+  '{"type":"start","view_block_id":"aaaa:111"}\n{"type":"del',
+  'ta","text":"你"}\n{"type":"delta","text":"好"}\n',
+  '{"type":"done","text":"你好","cost_known":false,"cost":null,',
+  '"usage":{},"model":"fake","finish_reason":"stop"}\n',
+];
+
+window.fetch = async (url, opts) => {
+  calls.push({ url: String(url), body: opts && opts.body });
+  if (String(url).endsWith('/api/settings')) {
+    return {
+      ok: true,
+      json: async () => ({ vision: { status: 'yes', model: 'deepseek-flash' } }),
+    };
+  }
+  if (String(url).endsWith('/api/live/new')) {
+    return {
+      ok: true,
+      json: async () => ({
+        session_id: 'a'.repeat(32),
+        book_id: 'b-test',
+        message: { block_id: 'x:0', view_block_id: 'a:a:x:0', text: '你好', role: 'human' },
+        chapter: { index: 0, title: '你好', start_index: 0 },
+      }),
+    };
+  }
+  if (String(url).endsWith('/reply')) {
+    // 草稿流程里 openBook → attach 不能把 busy 清掉，否则停止按钮会消失。
+    seen.busyAtReply = live.busy;
+    return { ok: true, body: streamOf(NDJSON) };
+  }
+  throw new Error('意外的请求：' + url);
+};
+
+const seen = { delta: '', done: null, errors: [], opened: false };
+let release;
+const finished = new Promise((r) => { release = r; });
+
+const live = createLive({
+  form, input, sendBtn: send, stopBtn: stop, statusEl: status,
+  attachBtn: attach, fileInput, attachmentsEl: attachments, hintEl: hint, boxEl: form,
+  onOpenBook: async (bookId) => {
+    seen.opened = bookId === 'b-test';
+    seen.busyDuringOpen = live.busy;
+    return true;
+  },
+  onUserTurn: () => {},
+  onStart: (ev) => { seen.start = ev.view_block_id; },
+  onDelta: (ev) => { seen.delta += ev.text; },
+  onDone: (ev) => { seen.done = ev; release(); },
+  onError: (e) => { seen.errors.push(String(e)); release(); },
+  onAbort: () => { seen.errors.push('aborted'); release(); },
+});
+
+live.startDraft();          // 和书架上的「＋ 新对话」一样，从草稿态开始
+input.value = '你好';
+window.addEventListener('unhandledrejection', (e) => {
+  seen.errors.push('unhandled: ' + (e.reason && e.reason.message || e.reason));
+});
+try {
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+} catch (e) {
+  seen.errors.push('dispatch: ' + e.message);
+}
+check(input.value === '', 'submit 被触发（输入框已清空）', input.value);
+
+// 等流跑完（最多 3 秒）
+const started = Date.now();
+while (!seen.done && !seen.errors.length && Date.now() - started < 3000) {
+  await new Promise((r) => setTimeout(r, 20));
+}
+
+check(calls.length > 0, 'fetch 确实被调用', 'calls=' + calls.length);
+check(seen.opened, '草稿先 POST /api/live/new 再打开书');
+check(calls[0] && calls[0].url.endsWith('/api/live/new'), '第一个请求是新建对话');
+check(calls[1] && calls[1].url.endsWith('/reply'), '第二个请求是流式回答');
+check(seen.start === 'aaaa:111', 'start 事件到达', seen.start);
+check(seen.delta === '你好', '跨 chunk 的半行拼回完整 delta', seen.delta);
+check(seen.done && seen.done.cost_known === false && seen.done.cost === null,
+      'done 保留「费用未知」语义');
+check(seen.errors.length === 0, '没有报错事件', seen.errors.join(';'));
+check(seen.busyDuringOpen === true, '草稿建书期间仍是 busy（停止按钮不会消失）');
+check(seen.busyAtReply === true, '开始流式时仍是 busy');
+check(stop.hidden === true, '结束后停止按钮隐藏');
+check(send.disabled === false, '结束后发送按钮恢复');
+
+// ── 5. 发图片：压缩 → 缩略图 → 请求体 ─────────────────────────────
+try {
+live.startDraft();
+const canvas = document.createElement('canvas');
+canvas.width = 2000;
+canvas.height = 1000;
+canvas.getContext('2d').fillRect(0, 0, 2000, 1000);
+const shot = await new Promise((res) => canvas.toBlob(
+  (b) => res(new File([b], 'shot.png', { type: 'image/png' })), 'image/png'));
+// 无头 Edge 的 createImageBitmap 在 virtual-time 下不回调；走 <img> 那条
+// 兜底路径，测的仍然是压缩与请求体逻辑。
+window.createImageBitmap = undefined;
+await live.addFiles([shot]);
+check(attachments.querySelectorAll('.composer__chip').length === 1,
+      '图片以缩略图进入待发送区');
+check(attach.disabled === false, '还没到 4 张，按钮仍可点');
+check(hint.hidden === true, '模型支持图片时不显示警告');
+
+calls.length = 0;
+input.value = '看图';
+form.dispatchEvent(new Event('submit', { cancelable: true }));
+let waited = 0;
+while (!calls.some((c) => c.url.endsWith('/api/live/new')) && waited < 1000) {
+  await new Promise((r) => setTimeout(r, 20));
+  waited += 20;
+}
+const newCall = calls.find((c) => c.url.endsWith('/api/live/new'));
+let sent = {};
+try { sent = JSON.parse((newCall && newCall.body) || '{}'); } catch (_) { /* 见下断言 */ }
+check(sent.images && sent.images.length === 1, '请求体带上了一张图片');
+check(sent.images && sent.images[0].mime === 'image/png', '截图保持 PNG');
+check(sent.images && sent.images[0].w <= 1600 && sent.images[0].h <= 800,
+      '最长边压到 1600', sent.images && `${sent.images[0].w}×${sent.images[0].h}`);
+check(sent.images && typeof sent.images[0].data === 'string'
+      && sent.images[0].data.length > 100, '图片以 base64 发送');
+
+// 等这一轮流式跑完，缩略图才应该被清掉
+waited = 0;
+while (attachments.querySelector('.composer__chip') && waited < 1000) {
+  await new Promise((r) => setTimeout(r, 20));
+  waited += 20;
+}
+check(attachments.querySelectorAll('.composer__chip').length === 0,
+      '发送成功后缩略图清空');
+} catch (e) {
+  check(false, '图片流程抛错：' + (e && e.message || e));
+}
+
+// ── 6. 发文件：原样 base64 → 文件小条 → 请求体 ─────────────────────
+try {
+live.startDraft();
+const doc = new File(['# 笔记\nhello'], 'note.md', { type: 'text/markdown' });
+await live.addFiles([doc]);
+const chip = attachments.querySelector('.composer__chip--file');
+check(Boolean(chip), '文件以文件小条进入待发送区');
+check(chip && chip.querySelector('.composer__chip-ext').textContent === 'MD',
+      '扩展名角标是 MD',
+      chip && chip.querySelector('.composer__chip-ext').textContent);
+check(chip && chip.textContent.indexOf('note.md') >= 0, '小条上显示文件名');
+check(attach.disabled === false, '还有空位，按钮仍可点');
+check(hint.hidden === true, '发文件不触发「模型不能看图」警告');
+
+calls.length = 0;
+input.value = '读一下';
+form.dispatchEvent(new Event('submit', { cancelable: true }));
+let fwaited = 0;
+while (!calls.some((c) => c.url.endsWith('/api/live/new')) && fwaited < 1000) {
+  await new Promise((r) => setTimeout(r, 20));
+  fwaited += 20;
+}
+const fcall = calls.find((c) => c.url.endsWith('/api/live/new'));
+let fsent = {};
+try { fsent = JSON.parse((fcall && fcall.body) || '{}'); } catch (_) { /* 断言会说 */ }
+check(fsent.files && fsent.files.length === 1, '请求体带上了一个文件');
+check(fsent.files && fsent.files[0].name === 'note.md', '文件名原样传上去');
+check(fsent.files && typeof fsent.files[0].data === 'string'
+      && fsent.files[0].data.indexOf('data:') !== 0,
+      '文件以裸 base64 发送（不是 data URL）');
+check(fsent.images === undefined, '没有图片时不带 images 字段');
+} catch (e) {
+  check(false, '文件流程抛错：' + (e && e.message || e));
+}
+
+// ── 7. PDF 页面图：连续的多张收进一个折叠组 ───────────────────────
+try {
+const host2 = document.createElement('div');
+document.body.append(host2);
+const pageUnit = (n, id) => ({
+  block_id: id, kind: 'image', role: 'human', placement: 'card',
+  card: 'image', image_url: '/media/x/p' + n + '.png', image_page: n,
+  caption: '', text: '', tool: '', input: {}, images: [], ts: '',
+});
+appendUnit(host2, pageUnit(6, 'c1:1'), 0, { onCard() {} });
+appendUnit(host2, pageUnit(7, 'c1:2'), 1, { onCard() {} });
+check(host2.querySelectorAll('details.page-figs').length === 1,
+      '连续页面图收进同一个折叠组');
+const grp = host2.querySelector('details.page-figs');
+check(grp && grp.querySelectorAll('.page-fig').length === 2,
+      '折叠组里有两张页面图');
+check(grp && grp.open === false, '折叠组默认收起');
+check(grp && /2/.test(grp.querySelector('summary').textContent),
+      '摘要显示页数', grp && grp.querySelector('summary').textContent);
+appendUnit(host2, pageUnit(8, 'c2:1'), 2, { onCard() {} });
+check(host2.querySelectorAll('details.page-figs').length === 2,
+      '换一条消息另起一组');
+} catch (e) {
+  check(false, '页面图分组抛错：' + (e && e.message || e));
+}
+
+// ── 8. 辅导计划面板：渲染 / 勾选 / 失败回滚 / 空状态 ───────────────
+try {
+  const planHost = document.createElement('div');
+  const planInput = document.createElement('textarea');
+  document.body.append(planHost, planInput);
+
+  const planState = {
+    version: 1, mode: 'tutor', intake: ['我想三周学会 Python'],
+    items: [
+      { id: 'p1', title: '变量', done: true },
+      { id: 'p2', title: '循环', done: false },
+    ],
+  };
+  let posted = null;
+  let failNext = false;
+  const realFetch = window.fetch;
+  window.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = (opts.method || 'GET').toUpperCase();
+    if (u.endsWith('/plan') && method === 'GET') {
+      return { ok: true, json: async () => ({ plan: planState }) };
+    }
+    if (u.endsWith('/plan') && method === 'POST') {
+      posted = JSON.parse(opts.body || '{}');
+      if (failNext) {
+        return { ok: false, status: 500, json: async () => ({ error: 'boom' }) };
+      }
+      planState.items = planState.items.map((it) => (
+        it.id === posted.item_id ? { ...it, done: posted.done } : it));
+      return { ok: true, json: async () => ({ plan: planState }) };
+    }
+    throw new Error('意外的请求：' + u);
+  };
+
+  let replanned = null;
+  const tp = createTutorPlan({
+    host: planHost, input: planInput,
+    onReplan: async (text) => { replanned = text; return true; },
+  });
+  await tp.load('a'.repeat(32));
+  check(planHost.hidden === false, '辅导书显示计划面板');
+  check(planHost.querySelectorAll('.tutor-plan__item').length === 2,
+        '计划渲染出两步');
+  check(planHost.querySelector('.tutor-plan__count').textContent === '1/2',
+        '进度显示 1/2',
+        planHost.querySelector('.tutor-plan__count').textContent);
+  check(planHost.querySelector('.tutor-plan__goal').textContent
+        .indexOf('三周') >= 0, '副标题取 intake[0]');
+
+  // 面板可收起：标题栏仍是折叠开关，收起后进度数字还看得见。
+  planHost.querySelector('.tutor-plan__toggle').click();
+  check(planHost.classList.contains('is-collapsed'), '学习计划面板可收起');
+  check(planHost.querySelector('.tutor-plan__count').textContent === '1/2',
+        '收起后仍显示进度');
+  planHost.querySelector('.tutor-plan__toggle').click();
+  check(!planHost.classList.contains('is-collapsed'), '学习计划面板可再展开');
+
+  const replanBtn = planHost.querySelector('.tutor-plan__replan');
+  check(Boolean(replanBtn), '有学习计划时显示「重新规划」');
+  replanBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  check(replanned === t('tutor.replanMessage'),
+        '点重新规划把固定文案交给发送层', String(replanned));
+  tp.setBusy(true);
+  check(planHost.querySelector('.tutor-plan__replan').disabled === true,
+        '生成期间重新规划按钮禁用');
+  tp.setBusy(false);
+
+  planHost.querySelectorAll('.tutor-plan__text')[1].click();
+  check(planInput.value === t('tutor.startStep', { n: 2, title: '循环' }),
+        '点步骤把提示填进输入框（不发送）', planInput.value);
+
+  const second = planHost.querySelectorAll('input[type=checkbox]')[1];
+  second.checked = true;
+  second.dispatchEvent(new Event('change'));
+  await new Promise((r) => setTimeout(r, 30));
+  check(posted && posted.item_id === 'p2' && posted.done === true,
+        '勾选发出 POST', JSON.stringify(posted));
+  check(planHost.querySelector('.tutor-plan__count').textContent === '2/2',
+        '保存成功后进度更新');
+
+  failNext = true;
+  const first = planHost.querySelectorAll('input[type=checkbox]')[0];
+  first.checked = false;
+  first.dispatchEvent(new Event('change'));
+  await new Promise((r) => setTimeout(r, 30));
+  check(planHost.querySelectorAll('.tutor-plan__item')[0]
+        .querySelector('input').checked === true,
+        '保存失败时勾选回滚');
+  check(Boolean(planHost.querySelector('.tutor-plan__warn')),
+        '保存失败时显示错误行');
+
+  await tp.reload({ warn: t('tutor.replanFailed') });
+  check(planHost.querySelector('.tutor-plan__warn') &&
+        planHost.querySelector('.tutor-plan__warn').textContent
+          === t('tutor.replanFailed'),
+        '重新规划失败后显示提示');
+
+  planState.items = [];
+  await tp.reload();
+  check(Boolean(planHost.querySelector('.tutor-plan__empty')),
+        '空计划显示引导文案');
+  check(planHost.querySelectorAll('.tutor-plan__item').length === 0,
+        '空计划没有条目');
+  check(!planHost.querySelector('.tutor-plan__replan'),
+        '空计划没有重新规划按钮');
+
+  tp.clear();
+  check(planHost.hidden === true, 'clear 后面板收起');
+  window.fetch = realFetch;
+} catch (e) {
+  check(false, '计划面板抛错：' + (e && e.message || e));
+}
+
+// ── 8b. live.send：重新规划标记 / 重试沿用 / 普通消息清掉 ──────────
+try {
+  const form2 = document.createElement('form');
+  const input2 = document.createElement('textarea');
+  const send2 = document.createElement('button');
+  const stop2 = document.createElement('button');
+  const bar2 = document.createElement('div');
+  document.body.append(form2, input2, send2, stop2, bar2);
+
+  let done2 = null;
+  const posts = [];
+  let replyN = 0;
+  let failFirstReply = false;
+  const realFetch2 = window.fetch;
+  window.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    posts.push({ url: u, body: opts && opts.body });
+    if (u.endsWith('/message')) {
+      return {
+        ok: true,
+        json: async () => ({
+          message: { block_id: 'm:1', text: 'x', role: 'human' },
+          chapter: { index: 1, title: 'x', start_index: 1 },
+        }),
+      };
+    }
+    if (u.endsWith('/reply')) {
+      replyN += 1;
+      if (failFirstReply && replyN === 1) throw new Error('net down');
+      return { ok: true, body: streamOf(NDJSON) };
+    }
+    throw new Error('意外的请求：' + u);
+  };
+
+  const live2 = createLive({
+    form: form2, input: input2, sendBtn: send2, stopBtn: stop2,
+    statusEl: bar2, attachmentsEl: bar2, boxEl: form2,
+    onOpenBook: async () => true, onUserTurn: () => {},
+    onStart: () => {}, onDelta: () => {},
+    onDone: (ev) => { done2 = ev; },
+    onError: () => {}, onAbort: () => {},
+  });
+  live2.attach('b'.repeat(32));
+
+  const sent = await live2.send(t('tutor.replanMessage'), { replan: true });
+  const replyFirst = posts.filter((p) => p.url.endsWith('/reply')).pop();
+  check(sent === true, 'live.send 能直接发一条会话消息', String(sent));
+  check(replyFirst && JSON.parse(replyFirst.body).replan === true,
+        'send({replan:true}) 的 /reply 体带标记', replyFirst && replyFirst.body);
+
+  posts.length = 0;
+  replyN = 0;
+  failFirstReply = true;
+  done2 = null;
+  await live2.send('replan again', { replan: true });  // 第一次流式失败
+  await live2.retry();                                 // 只重生成，不重写消息
+  const replies = posts.filter((p) => p.url.endsWith('/reply'));
+  check(replies.length === 2
+        && JSON.parse(replies[1].body).replan === true,
+        '重试沿用重新规划标记', replies.map((r) => r.body).join(' | '));
+
+  posts.length = 0;
+  failFirstReply = false;
+  done2 = null;
+  input2.value = '普通消息';
+  form2.dispatchEvent(new Event('submit', { cancelable: true }));
+  for (let i = 0; i < 100 && !done2; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const replyNormal = posts.filter((p) => p.url.endsWith('/reply')).pop();
+  check(replyNormal
+        && JSON.parse(replyNormal.body || '{}').replan !== true,
+        '普通消息不带重新规划标记', replyNormal && replyNormal.body);
+
+  window.fetch = realFetch2;
+} catch (e) {
+  check(false, 'live.send 抛错：' + (e && e.message || e));
+}
+
+// ── 9. 富输出：任务清单 / 折叠答案 / Mermaid ──────────────────────
+try {
+  const richHost = document.createElement('div');
+  document.body.append(richHost);
+
+  richHost.replaceChildren(renderMarkdown('- [x] 已完成\n- [ ] 未完成'));
+  const tasks = richHost.querySelectorAll('.md-task');
+  check(tasks.length === 2, '任务清单渲染成两项');
+  check(tasks[0].querySelector('input').checked === true,
+        '已完成项默认勾选');
+  check(tasks[0].querySelector('input').disabled === true,
+        '正文里的复选框只读');
+  check(tasks[1].querySelector('input').checked === false,
+        '未完成项没有勾选');
+
+  richHost.replaceChildren(renderMarkdown(
+    '<details open><summary>答案</summary>\n\n**42**\n\n</details>'));
+  const det = richHost.querySelector('details.md-details');
+  check(Boolean(det), '折叠块渲染成 details');
+  check(Boolean(det) && det.open === true, 'open 属性生效');
+  const sum = det && det.querySelector('summary');
+  check(Boolean(sum) && sum.textContent === '答案', '折叠块标题正确');
+  const strong = det && det.querySelector('.md-details__body strong');
+  check(Boolean(strong) && strong.textContent === '42',
+        '折叠块正文仍走 Markdown');
+
+  // 注意：字面量里不能出现完整的 script 结束标签 —— HTML 解析器会
+  // 提前结束这个模块脚本。拼起来写，效果一样，但不会把页面弄坏。
+  const evil = '<' + 'script>alert(1)<' + '/script>';
+  richHost.replaceChildren(renderMarkdown(
+    '<details><summary>X</summary>\n' + evil + '\n</details>'));
+  check(!richHost.querySelector('script'), '折叠块里的脚本不会执行');
+  check((richHost.textContent || '').indexOf('<' + 'script>') >= 0,
+        '脚本按原文转义显示');
+
+  richHost.replaceChildren(renderMarkdown(
+    '```mermaid\nflowchart LR\nA-->B\n```'));
+  check(Boolean(richHost.querySelector('.md-mermaid')), 'Mermaid 块被识别');
+  check(Boolean(richHost.querySelector('.md-rich__raw')),
+        '渲染完成前先显示原始代码');
+
+  // 模型常把公式直接塞进节点标签：未加引号的括号会让整张图解析失败。
+  const rawFlow = "flowchart TD\n  A[方案] --> B{能写成 y' = f(x)g(y)?}";
+  const fixedFlow = sanitizeMermaid(rawFlow);
+  check(fixedFlow.includes('{"能写成'), '带括号的节点标签自动加引号');
+  check(sanitizeMermaid("flowchart TD\n  A[(db)] --> B")
+        === "flowchart TD\n  A[(db)] --> B", '圆柱等特殊形状不被改写');
+  check(sanitizeMermaid('classDiagram\n  class A { +f(x) }')
+        === 'classDiagram\n  class A { +f(x) }', '非流程图原样返回');
+
+  // ```markdown 卡片：内层 ```json 不能提前关掉外层（2026-12-03 实拍）
+  richHost.replaceChildren(renderMarkdown([
+    '```markdown',
+    '## 接口文档',
+    '',
+    '```json',
+    '{"id": 1, "name": "Alice"}',
+    '```',
+    '```',
+  ].join('\n')));
+  const mdc = richHost.querySelector('.md-markdown');
+  check(Boolean(mdc), 'markdown 围栏渲染成预览卡片');
+  check(Boolean(mdc && mdc.querySelector('.md-markdown__preview .md-h')),
+        '预览里的 ## 已渲染成标题');
+  const innerCode = mdc && mdc.querySelector('.md-markdown__preview pre code');
+  check(Boolean(innerCode && innerCode.textContent.includes('Alice')),
+        '内层 json 围栏留在外层卡片里',
+        innerCode && innerCode.textContent.slice(0, 40));
+  check(Boolean(mdc) && mdc.querySelectorAll('.md-markdown').length === 0,
+        '内层围栏没有把外层拆成两张卡',
+        mdc && String(mdc.querySelectorAll('.md-markdown').length));
+  const mdView = mdc && mdc.querySelector('.md-markdown__preview');
+  const mdRaw = mdc && mdc.querySelector('.md-markdown__raw');
+  check(Boolean(mdView && mdRaw) && mdView.hidden === false && mdRaw.hidden === true,
+        'markdown 卡片默认显示预览');
+  const mdTabs = mdc ? mdc.querySelectorAll('.md-markdown__tab') : [];
+  if (mdTabs.length === 2) mdTabs[1].click();
+  check(Boolean(mdView && mdRaw) && mdView.hidden === true && mdRaw.hidden === false,
+        '点「代码」切到源码');
+} catch (e) {
+  check(false, '富输出抛错：' + (e && e.message || e));
+}
+
+// ── 9b. AsyncImage 占位：右键绑定 / 换图 ───────────────────────────
+try {
+  let picked = null;
+  const onFill = (e) => { picked = e.detail; };
+  document.addEventListener('acb:fill-image', onFill);
+  const host = document.createElement('div');
+  host.innerHTML = '<div data-block-id="abcd:m1:0"></div>';
+  const block = host.firstChild;
+  block.append(renderMarkdown(
+    '<AsyncImage query="封面" data-occ="1" />'));
+  const wrap = block.querySelector('.w-image-wrap');
+  const box = wrap && wrap.querySelector('.w-image');
+  const hint = wrap && wrap.querySelector('.w-image__hint');
+  check(Boolean(box && box.classList.contains('w-image--fillable')),
+        '可绑定占位有样式标记');
+  check(Boolean(hint) && hint.textContent === t('import.imageHint'),
+        '占位提示走 i18n', hint && hint.textContent);
+  check(Boolean(hint) && hint.parentElement === wrap
+        && !box.contains(hint), '提示在图片框外面');
+  check(!box.querySelector('.w-image__fill'), '不再渲染补图按钮');
+  const ev = new MouseEvent('contextmenu',
+    {bubbles: true, cancelable: true});
+  box.dispatchEvent(ev);
+  check(picked && picked.query === '封面' && picked.occurrence === 1
+        && picked.blockId === 'abcd:m1:0',
+        '右键事件带 query / occurrence / blockId',
+        JSON.stringify(picked));
+  check(!ev.defaultPrevented, '没有处理者时不吃浏览器右键菜单');
+
+  // 已经补过的手动图：右键可以换一张。
+  const host2 = document.createElement('div');
+  host2.innerHTML = '<div data-block-id="abcd:m2:0"></div>';
+  const block2 = host2.firstChild;
+  block2.append(renderMarkdown(
+    '<AsyncImage query="封面" data-occ="0" '
+    + 'src="/media/abcd/manual-m2-0.png" />'));
+  const filledWrap = block2.querySelector('.w-image-wrap');
+  const filled = filledWrap && filledWrap.querySelector('.w-image--replaceable');
+  check(Boolean(filled && filledWrap.querySelector('.w-image__hint')),
+        '已补图也显示右键提示');
+  picked = null;
+  const ev2 = new MouseEvent('contextmenu',
+    {bubbles: true, cancelable: true});
+  filled.dispatchEvent(ev2);
+  check(picked && picked.occurrence === 0 && picked.blockId === 'abcd:m2:0',
+        '已补图的右键事件指向原位置', JSON.stringify(picked));
+  document.removeEventListener('acb:fill-image', onFill);
+} catch (e) {
+  check(false, 'AsyncImage 右键绑定抛错：' + (e && e.message || e));
+}
+
+// ── 10. ChatGPT 组件 DSL：解析 / 响应式 / 交互 / 兜底 ─────────────
+try {
+  const dsl = [
+    '{@body const [v,setV] = DIL.useState(50)}',
+    '{@body const [choice,setChoice] = DIL.useState("甲")}',
+    '{@body const [tab,setTab] = DIL.useState("a")}',
+    '{@body const items = ["A","B","C"]}',
+    '<box border radius="lg" padding={3} gap={2}>',
+    '  <title size="lg">参数 {v}%</title>',
+    '  <slider min={0} max={100} value={v} onChange={setV}/>',
+    '  {#if v>=50}',
+    '    <text color="success">高</text>',
+    '  {:else}',
+    '    <text color="danger">低</text>',
+    '  {/if}',
+    '  <radio-group direction="col" value={choice} onChange={setChoice}>',
+    '    <radio value="甲">甲</radio>',
+    '    <radio value="乙">乙</radio>',
+    '  </radio-group>',
+    '  <text>选择：{choice}</text>',
+    '  {#each items as it,i}',
+    '    <text>{i+1}.{it}</text>',
+    '  {/each}',
+    '  <badge color="info">{Math.max(v, 60)}</badge>',
+    '  <segmented-control options={[{"label":"A","value":"a"},{"label":"B","value":"b"}]} value={tab} onChange={setTab}/>',
+    '  {#if tab==="b"}',
+    '    <text>B 分支</text>',
+    '  {:else}',
+    '    <text>A 分支</text>',
+    '  {/if}',
+    '  <button onClick={()=>{setV(80);}}>跳到 80</button>',
+    '</box>',
+  ].join('\n');
+
+  const gh = document.createElement('div');
+  document.body.append(gh);
+  gh.replaceChildren(renderMarkdown(dsl));
+  const w = gh.querySelector('.md-widget');
+  // 注意：.md-widget 里还有隐藏的「源码」<pre>，它包含整段 DSL 原文。
+  // 内容断言必须只看 __body，否则 `低` 会从源码里被误算进来。
+  const wb = w && w.querySelector('.md-widget__body');
+  check(Boolean(w), '组件块渲染成 .md-widget');
+  check(wb && wb.textContent.includes('参数 50%'), '初始 state 进入标题');
+  check(wb && wb.textContent.includes('高') && !wb.textContent.includes('低'),
+        '{#if} 初始走真分支');
+  check(wb && wb.textContent.includes('1.A') && wb.textContent.includes('3.C'),
+        '{#each} 渲染三项');
+  check(wb && wb.textContent.includes('选择：甲'), '单选初始值正确');
+  check(wb && wb.textContent.includes('60'), 'Math.max 表达式求值');
+
+  const slider = w && w.querySelector('.w-slider');
+  check(Boolean(slider), 'slider 渲染成 range');
+  slider.value = '25';
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+  check(wb.textContent.includes('参数 25%'), '拖动后绑定文字实时更新');
+  check(wb.textContent.includes('低') && !wb.textContent.includes('高'),
+        '滑块跨过阈值后 {#if} 换分支');
+
+  const radios = w.querySelectorAll('.w-radio input');
+  check(radios.length === 2, 'radio-group 渲染两个选项');
+  radios[1].checked = true;
+  radios[1].dispatchEvent(new Event('change', { bubbles: true }));
+  check(wb.textContent.includes('选择：乙'), '点单选后 state 更新');
+
+  // ── 10b. 单选互斥的健壮性 ────────────────────────────────────────
+  // 回归：模型经常把选项多包一层 <row>/<box> 或用 {#each} 展开。早先
+  // radio-group 只认直接子节点，这些 radio 拿不到共享 name，于是各自成组
+  // —— 用户能同时选中多项，而且点不掉。这里逐个形状验证。
+  const radioShapes = [
+    ['直接子节点', [
+      '{@body const [rc1,setRc1] = DIL.useState("甲")}',
+      '<radio-group value={rc1} onChange={setRc1}>',
+      '  <radio value="甲">甲</radio>',
+      '  <radio value="乙">乙</radio>',
+      '</radio-group>',
+      '<text>选：{rc1}</text>',
+    ].join('\n'), '选：乙'],
+    ['row 包一层', [
+      '{@body const [rc2,setRc2] = DIL.useState("a")}',
+      '<radio-group value={rc2} onChange={setRc2}>',
+      '  <row>',
+      '    <radio value="a">a</radio>',
+      '    <radio value="b">b</radio>',
+      '  </row>',
+      '</radio-group>',
+      '<text>选：{rc2}</text>',
+    ].join('\n'), '选：b'],
+    ['{#each} 展开', [
+      '{@body const [rc3,setRc3] = DIL.useState("a")}',
+      '{@body const opts3 = ["a","b"]}',
+      '<radio-group value={rc3} onChange={setRc3}>',
+      '  {#each opts3 as o}',
+      '    <radio value={o}>{o}</radio>',
+      '  {/each}',
+      '</radio-group>',
+      '<text>选：{rc3}</text>',
+    ].join('\n'), '选：b'],
+    ['裸 radio 同级', [
+      '<box>',
+      '  <radio value="A">A</radio>',
+      '  <radio value="B">B</radio>',
+      '</box>',
+    ].join('\n'), ''],
+  ];
+  for (const [label, dsl, expectText] of radioShapes) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    host.replaceChildren(renderMarkdown(dsl));
+    const rs = [...host.querySelectorAll('input[type="radio"]')];
+    if (rs.length < 2) { check(false, `单选渲染（${label}）`); continue; }
+    rs[0].click();
+    rs[1].click();
+    check(rs[1].checked && !rs[0].checked, `单选互斥（${label}）`);
+    if (expectText) {
+      check(host.textContent.includes(expectText), `单选状态回写（${label}）`);
+    }
+  }
+
+  check(wb.textContent.includes('A 分支'), '分段控件初始选 A');
+  const segs = w.querySelectorAll('.w-segmented__item');
+  check(segs.length === 2, 'segmented-control 渲染两个选项');
+  segs[1].click();
+  check(wb.textContent.includes('B 分支') && !wb.textContent.includes('A 分支'),
+        '点分段控件后 {#if} 切换');
+
+  const jump = [...w.querySelectorAll('.w-btn')]
+    .find((b) => b.textContent.includes('跳到 80'));
+  check(Boolean(jump), '按钮渲染出来');
+  if (jump) jump.click();
+  check(wb.textContent.includes('参数 80%') && wb.textContent.includes('高'),
+        '块体箭头函数按钮改 state');
+
+  // 代码块里的 < / { 不能被当成组件语法
+  gh.replaceChildren(renderMarkdown([
+    '<box>',
+    '  <text>行内 `a < b` 也保留</text>',
+    '  ```python',
+    '  if a < b and c > {x}:',
+    '      print("ok")',
+    '  ```',
+    '</box>',
+  ].join('\n')));
+  check(Boolean(gh.querySelector('.md-widget')), '围栏代码不打断组件');
+  check(gh.textContent.includes('if a < b and c > {x}'),
+        '围栏代码保留原文');
+  check(gh.textContent.includes('a < b'), '行内代码里的 < 不打断解析');
+
+  // 未知标签：保留子内容，不报错
+  gh.replaceChildren(renderMarkdown(
+    '<box>\n<no-such-widget>保留我</no-such-widget>\n</box>'));
+  check(Boolean(gh.querySelector('.md-widget')), '未知标签仍渲染外层组件');
+  check(gh.textContent.includes('保留我'), '未知标签的子内容保留');
+
+  // 未闭合：整段退回原文转义，不吞内容
+  gh.replaceChildren(renderMarkdown('<box><title>没闭合</title>'));
+  check(!gh.querySelector('.md-widget'), '未闭合组件不渲染');
+  check(gh.textContent.includes('<box>'), '未闭合组件按原文显示');
+
+  // 安全底线：genui.js 里不能出现 eval / new Function。
+  // 用 XHR 而不是 fetch：本页前面把 fetch 换成了只认 live API 的桩。
+  const genSrc = await new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/js/genui.js');
+    x.onload = () => resolve(x.responseText);
+    x.onerror = () => reject(new Error('load genui.js'));
+    x.send();
+  });
+  check(!/\beval\s*\(/.test(genSrc), 'genui.js 不含 eval(');
+  check(!/\bnew\s+Function\s*\(/.test(genSrc), 'genui.js 不含 new Function(');
+} catch (e) {
+  check(false, '组件 DSL 抛错：' + (e && e.message || e));
+}
+
+// ── 11. 书架 AI 筛选：单选 / 多选 / 空分组隐藏 ────────────────────
+try {
+  const lib = { groups: [
+    { id: 'g1', title: '一组', books: [
+      { id: 'b1', title: 'Claude 书', ai: ['Claude Code'], sources: ['s1'],
+        turns: 1, chars: 10, started_at: '2026-01-01' },
+      { id: 'b2', title: 'Kimi 书', ai: ['Kimi Code'], sources: ['s2'],
+        turns: 1, chars: 10, started_at: '2026-01-01' },
+    ] },
+    { id: 'g2', title: '二组', books: [
+      { id: 'b3', title: 'DeepSeek 书', ai: ['DeepSeek'], sources: ['s3'],
+        turns: 1, chars: 10, started_at: '2026-01-01' },
+    ] },
+  ] };
+  check(JSON.stringify(aiFilterOptions(lib))
+        === JSON.stringify(['Claude Code', 'Kimi Code', 'DeepSeek']),
+        '筛选选项按出现顺序去重');
+  check(filterRowVisible(lib, new Set()) === true,
+        '有来源标签：筛选行显示');
+  check(filterRowVisible({ groups: [], trash: [] }, new Set()) === false,
+        '无标签无回收站：筛选行隐藏');
+  check(filterRowVisible({ groups: [], trash: [{ id: 't1' }] },
+                         new Set()) === true,
+        '无标签但有回收站：筛选行显示');
+  check(filterRowVisible({ groups: [], trash: [] },
+                         new Set([TRASH_FILTER])) === true,
+        '停在已删除视图：空回收站也显示筛选行');
+
+  const sh = document.createElement('div');
+  document.body.append(sh);
+  const draw = () => renderShelf(sh, lib, { onOpen() {}, onOrganize() {} });
+
+  setAiFilter([]);
+  draw();
+  check(sh.querySelectorAll('.shelf__book').length === 3, '全部：3 本书');
+  check(sh.querySelectorAll('.shelf__group').length === 2, '全部：2 个分组');
+
+  setAiFilter(['Claude Code']);
+  draw();
+  check(sh.querySelectorAll('.shelf__book').length === 1, '单选：只剩 1 本');
+  check(sh.querySelectorAll('.shelf__group').length === 1,
+        '单选：0 本的分组整组隐藏');
+  check(sh.querySelector('.shelf__book').dataset.book === 'b1',
+        '单选：留下的是对应 AI 的书');
+  check(sh.querySelector('.shelf__count').textContent
+        === t('shelf.booksCount', { n: 1 }), '分组计数按筛选后计算');
+
+  setAiFilter(['Claude Code', 'DeepSeek']);
+  draw();
+  check(sh.querySelectorAll('.shelf__book').length === 2, '多选：两本');
+  check(sh.querySelectorAll('.shelf__group').length === 2,
+        '多选：两个分组各留一本');
+
+  setAiFilter([]);
+  draw();
+  check(sh.querySelectorAll('.shelf__book').length === 3, '清空筛选回到全部');
+
+  // 回收站：只列删除快照，两个按钮分别回调恢复 / 永久删除。
+  const trashLib = {
+    groups: lib.groups,
+    trash: [{ id: 't1', title: '删掉的书', group: '一组',
+              ai: ['Claude Code'], deleted_at: '2026-01-02T00:00:00Z' }],
+  };
+  let restored = '';
+  let purged = '';
+  setAiFilter([TRASH_FILTER]);
+  const th = document.createElement('div');
+  document.body.append(th);
+  renderShelf(th, trashLib, {
+    onOpen() {}, onOrganize() {},
+    onRestoreTrash: (it) => { restored = it.id; },
+    onPurgeTrash: (it) => { purged = it.id; },
+  });
+  check(th.querySelectorAll('.shelf__book').length === 1,
+        '已删除视图只列回收站条目');
+  check(th.querySelectorAll('.shelf__book--deleted').length === 1,
+        '删除的书用回收站卡片渲染');
+  const tbtns = th.querySelectorAll('.shelf__trash-btn');
+  check(tbtns.length === 2, '每本删除的书有两个按钮', String(tbtns.length));
+  tbtns[0].click();
+  tbtns[1].click();
+  check(restored === 't1' && purged === 't1', '两个按钮各自回调');
+
+  renderShelf(th, { groups: [], trash: [] }, {
+    onOpen() {}, onOrganize() {},
+    onRestoreTrash() {}, onPurgeTrash() {},
+  });
+  check(Boolean(th.querySelector('.shelf__trash-empty')), '空回收站显示提示');
+  setAiFilter([]);
+} catch (e) {
+  check(false, '书架 AI 筛选抛错：' + (e && e.message || e));
+}
+
+// ── KaTeX 选区：文本里不能带 MathML 副本 ─────────────────────────
+try {
+  const unit = document.createElement('div');
+  unit.dataset.blockId = 'a9:0';
+  unit.append(renderMarkdown('已知 $y=\\frac{3}{7}x^2$ 是递增抛物线'));
+  document.body.append(unit);
+
+  const p = unit.querySelector('[data-sub]');
+  const range = document.createRange();
+  range.selectNodeContents(p);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  const loc = locateSelection(unit);
+  check(Boolean(loc && loc.display), '公式选区能算出 display');
+  if (loc) {
+    check(loc.display.includes('$y=\\frac{3}{7}x^2$'),
+          'display 把公式还原成 $TeX$：' + loc.display);
+    check((loc.display.match(/frac/g) || []).length === 1,
+          'display 不含重复的 TeX/MathML 副本：' + loc.display);
+  }
+  sel.removeAllRanges();
+} catch (e) {
+  check(false, '公式选区测试抛错：' + (e && e.message || e));
+}
+
+// ── 搜索范围筛选：三级勾选树 + 顶部精确匹配 ───────────────────────
+try {
+  const sBtn = document.createElement('button');
+  const sPanel = document.createElement('div');
+  sPanel.hidden = true;
+  document.body.append(sBtn, sPanel);
+  const ctx = { bookId: 'bA', chapter: 1 };
+  const sTree = { groups: [
+    { id: 'g1', title: '分组一', books: [
+      { id: 'bA', title: '书A', chapters: [
+        { index: 0, title: 'A1' }, { index: 1, title: 'A2' }] },
+      { id: 'bB', title: '书B', chapters: [{ index: 0, title: 'B1' }] },
+    ] },
+    { id: 'g2', title: '分组二', books: [
+      { id: 'bC', title: '书C', chapters: [{ index: 0, title: 'C1' }] },
+    ] },
+  ] };
+  const oldFetch2 = window.fetch;
+  window.fetch = async (url) => (String(url).indexOf('/api/search/scope') === 0)
+    ? new Response(JSON.stringify(sTree), { status: 200,
+        headers: { 'Content-Type': 'application/json' } })
+    : oldFetch2(url);
+  let sChanged = 0;
+  const sc = installSearchScope({
+    button: sBtn, panel: sPanel,
+    getContext: () => ctx,
+    onChange: () => { sChanged += 1; },
+  });
+  check(sc.param() === '', '范围：默认全选，scope 参数为空');
+  sc.open();
+  await new Promise((r) => setTimeout(r, 80));
+  const qbox = () => Array.from(sPanel.querySelectorAll('.scope__quick input'));
+  const bookIn = (i) => sPanel.querySelectorAll('.scope__row--book')[i].querySelector('input');
+  const chapIn = (i) => sPanel.querySelectorAll('.scope__row--chapter')[i].querySelector('input');
+  const groupIn = (i) => sPanel.querySelectorAll('.scope__row--group')[i].querySelector('input');
+  const twisties = () => sPanel.querySelectorAll('.scope__twisty');
+
+  check(qbox().length === 3 && Boolean(sPanel.querySelector('.scope__top')),
+        '范围：顶部三项在同一个横向容器里');
+  check(qbox()[0].checked && !qbox()[1].checked && !qbox()[2].checked,
+        '范围：默认只有全书架勾选（多了别的书，本书不勾）');
+
+  qbox()[1].click();                        // 点「本书」
+  check(sc.param() === 'bA:0-1', '范围：点本书 → 只选本书全部章：' + sc.param());
+  check(qbox()[1].checked && !qbox()[0].checked && !qbox()[2].checked,
+        '范围：本书勾选；全书架/本章不勾');
+
+  twisties()[0].click();                    // 展开分组一
+  twisties()[1].click();                    // 展开书A（此时顺序 [g1, bA, bB, g2]）
+  check(bookIn(0).checked && bookIn(1).checked === false,
+        '范围：书A 的子章全勾 → 勾选；书B 没勾');
+  check(groupIn(0).checked === false,
+        '范围：分组只勾了一部分 → 不显示勾选');
+  check(chapIn(0).checked && chapIn(1).checked, '范围：书A 两章都是勾选');
+
+  chapIn(0).click();                        // 取消 A1 → 只剩 A2
+  check(sc.param() === 'bA:1', '范围：只勾一章：' + sc.param());
+  check(qbox()[2].checked && !qbox()[1].checked,
+        '范围：恰好只剩当前章 → 本章勾选、本书不勾');
+  check(!bookIn(0).checked, '范围：书A 少了一章 → 本条目也变不勾');
+  check(bookIn(0).indeterminate
+        && sPanel.querySelectorAll('.scope__row--book')[0].classList.contains('is-partial'),
+        '范围：书A 部分勾选 → 勾选框半选 + 整行高亮');
+  check(groupIn(0).indeterminate
+        && sPanel.querySelectorAll('.scope__row--group')[0].classList.contains('is-partial'),
+        '范围：分组一的子目录有勾选项 → 分组也半选高亮');
+
+  bookIn(0).click();                        // 勾书A = 勾上它所有子章
+  check(sc.param() === 'bA:0-1', '范围：勾父级 → 子章全部勾上：' + sc.param());
+  check(qbox()[1].checked && !qbox()[2].checked,
+        '范围：恰好本书全部章 → 本书勾选、本章不勾');
+  check(bookIn(0).checked && !bookIn(0).indeterminate
+        && !sPanel.querySelectorAll('.scope__row--book')[0].classList.contains('is-partial'),
+        '范围：书A 全部勾上 → 回到普通勾选，不再高亮');
+
+  groupIn(0).click();                       // 勾分组一 = 勾上 bA + bB
+  check(sc.param() === 'bA:0-1;bB:0',
+        '范围：勾分组 → 分组下所有书的章都勾上：' + sc.param());
+  check(!qbox()[0].checked && !qbox()[1].checked && !qbox()[2].checked,
+        '范围：多了书B → 本书不勾；少了书C → 全书架不勾');
+
+  qbox()[0].click();                        // 全书架
+  check(sc.param() === '' && qbox()[0].checked,
+        '范围：点全书架 → 全部勾上，参数为空');
+  qbox()[0].click();                        // 再点 = 取消
+  check(sc.param() === 'none' && sc.isEmpty(), '范围：再点全书架 → 清空');
+  check(!qbox()[0].checked && !qbox()[1].checked && !qbox()[2].checked,
+        '范围：清空后顶部三项都不勾');
+
+  qbox()[2].click();                        // 本章（ctx.chapter = 1）
+  check(sc.param() === 'bA:1' && qbox()[2].checked,
+        '范围：点本章 → 只选当前章');
+  ctx.chapter = 0;
+  sc.syncContext();
+  check(!qbox()[2].checked, '范围：换了一章 → 本章不再勾选');
+
+  ctx.bookId = ''; ctx.chapter = -1;
+  sc.syncContext();
+  check(qbox()[1].disabled && qbox()[2].disabled,
+        '范围：书架页（没打开书）本书/本章置灰');
+  sc.close();
+  window.fetch = oldFetch2;
+  check(sChanged > 0, '范围：勾选变化会通知重新搜索');
+  sBtn.remove(); sPanel.remove();
+} catch (e) {
+  check(false, '范围筛选测试抛错：' + (e && e.message || e));
+}
+
+flush(lines.every((l) => l.startsWith('OK')) ? 'PASS' : 'FAIL');
+</script>
+</body>
+</html>

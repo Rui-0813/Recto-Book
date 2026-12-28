@@ -1,0 +1,36 @@
+# 运行时数据：书、批注、图片、AI 用量记录
+# 这些是个人内容，不属于代码；完整备份在
+# D:\Myprojects\ai-chat-book-memento-2026-10-19\library\
+library/
+
+# 本地生成的导入样本（tools/make_import_sample.py）
+_samples/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地密钥与配置（将来放 API key、授权私钥）
+.env
+*.key
+private_*
+
+# 打包产物（tools/build_windows.py）。build/ 是目录，不会误伤 build.py。
+build/
+dist/
+
+# MSIX 实验产物（见 docs/msix-store.md）
+dist-msix/
+
+# 本地临时产物：图标候选图（可重新生成）、匿名化的聊天导出样本
+tools/icon-*.png
+chat_export_anonymized.json

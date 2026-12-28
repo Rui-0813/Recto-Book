@@ -1,0 +1,14 @@
+# 运行时依赖（2026-10-29 起）
+#
+# 除了这一条，应用仍然只用标准库。加它是为了解析用户发来的 PDF：
+#   pypdfium2 = Chrome/Edge 内置的 PDFium 引擎的 Python 绑定
+#   许可证 Apache-2.0 OR BSD-3-Clause（PDFium 本体 BSD-3），可闭源分发
+#
+# 装法（git 直连不通，走清华镜像；pip 的索引在这台机器上有时连不上，
+# 连不上就用 curl 下 wheel 再离线装）：
+#   D:/Myapps/Python.3.14.6/python.exe -m pip install pypdfium2 \
+#       -i https://pypi.tuna.tsinghua.edu.cn/simple
+#
+# 打包：PyInstaller 的 hooks-contrib 自带 pypdfium2 钩子，pdfium.dll 会
+# 自动进包；tools/build_windows.py 的 REQUIRED 会检查它确实在。
+pypdfium2>=4.30

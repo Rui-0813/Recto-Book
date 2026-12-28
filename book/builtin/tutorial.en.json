@@ -1,0 +1,536 @@
+{
+  "version": 6,
+  "title": "Getting Started",
+  "updated_at": "2026-12-27",
+  "chapters": [
+    {
+      "id": "01",
+      "question": "What is this app?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "This app is a multi-purpose reader that turns **AI conversations into a book** you can actually read. It does not generate anything — it changes how the conversation is presented: your chats with ChatGPT or Claude become books with a table of contents, chapters, highlights, notes and search.\n\nThe shelf ships with one book, **Getting Started** — the one you are reading now. It behaves like any other book: you can highlight and search in it. You just can't rename or delete it, because it belongs to the app."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/01-shelf.png",
+          "caption": "The shelf: the built-in tutorial always sits in the first group"
+        },
+        {
+          "type": "prose",
+          "text": "You can click the image above: it opens as a card in the side rail on the right, and clicking that image card in the rail opens it full screen.\n\nThe window has three columns: the shelf and contents on the left, the page in the middle, and the side rail on the right."
+        }
+      ]
+    },
+    {
+      "id": "02",
+      "question": "What do the panes do?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**Left** — the shelf, or the contents of the book you have open. Click a chapter to jump to it; on the shelf, click a book to open it. The AI source filter sits right next to the **Shelf** heading (see chapter 13). At the bottom of the left pane you can see the number of conversations and books (or chapters while reading), with a **Check for updates** button on the right.\n\n**Middle** — the page. Your own messages keep their original layout; the AI's answers are rendered as Markdown. When you reach the start of a chapter, the header shows its name. The shelf toolbar has four buttons in a 2×2 grid: **+ New chat** and **+ New group** on top, **Import…** and **Capture from web…** below. When the AI shows its reasoning, it is collapsed under a **Thinking** label — click the small triangle to expand it; the sample below is a real block you can open."
+        },
+        {
+          "type": "thinking",
+          "text": "The reader is asking what each pane is for, but the real question is probably “why would I ever look at the right-hand column?” A left-to-right inventory of features would answer the literal question and miss the one underneath it.\n\nLead with the division of labour: the left pane is where you go, the middle is what you read, the right is where you look closer. Then rule out the obvious worry — the rail never collapses itself, so it will not take the page away.\n\nA screenshot follows immediately, so the text does not need to name every button. Keep the prose short and let the picture carry the detail."
+        },
+        {
+          "type": "prose",
+          "text": "**Right** — the side rail. It stays empty until you need it: click a card in the text (a file change, command output, an image) and the full content opens here. The search box and its results live here too. Your highlights and notes are listed in the left column.\n\nFour small buttons sit at the bottom right: **Settings**, **Turn page**, **A−** and **A＋**. A− / A＋ change the text size; Turn page switches reading mode; Settings configures the AI service. The three columns always stay side by side — the rail never collapses itself."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/02-reading.png",
+          "caption": "Three columns: contents / page / side rail"
+        },
+        {
+          "type": "prose",
+          "text": "Below is a **file card** — the rail demo. **Click it**: the right rail opens a line-by-line diff instead of a one-line summary. Cards are how the book keeps long code, tables and file changes out of the page flow."
+        },
+        {
+          "type": "tool",
+          "tool": "Edit",
+          "input": {
+            "file_path": "demo/greeting.py",
+            "old_string": "def greet(name):\n    return 'hello ' + name",
+            "new_string": "def greet(name):\n    if not name:\n        return 'hello, stranger'\n    return f'hello {name}'"
+          },
+          "result": "The file demo/greeting.py has been updated.",
+          "result_data": {
+            "type": "update",
+            "filePath": "demo/greeting.py",
+            "structuredPatch": [
+              {
+                "oldStart": 8,
+                "oldLines": 2,
+                "newStart": 8,
+                "newLines": 4,
+                "lines": [
+                  " def greet(name):",
+                  "-    return 'hello ' + name",
+                  "+    if not name:",
+                  "+        return 'hello, stranger'",
+                  "+    return f'hello {name}'"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "text": "Try it: click a chapter on the left, then scroll. The header tells you which chapter you are in."
+        }
+      ]
+    },
+    {
+      "id": "03",
+      "question": "How do I import chats?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "The shelf has three levels: **group → book → chapter**. A book can contain part of one conversation, or several conversations stitched together.\n\nAt the top of the shelf there are four buttons in a 2×2 grid: **+ New chat** and **+ New group** on top, **Import…** (conversation files) and **Capture from web…** (web chats) below. **Import…** is the usual starting point."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/03-import.png",
+          "caption": "Shelf toolbar: new chat, new group, import (highlighted in red)"
+        },
+        {
+          "type": "prose",
+          "text": "Choose a ChatGPT or Claude export file (the ZIP you download from the provider). Before anything is written, a **preview** lists every conversation, its message count and an approximate size, with a checkbox for each — uncheck the ones you do not want. Once you confirm, **each conversation becomes its own book** (one conversation = one book). The file is copied into your own data folder, so the original stays untouched.\n\nIf some conversations were imported before, the app asks whether to **update the existing book** (replace those conversations with the new content; existing messages, highlights and notes are kept) or **import as a new book** (leave the old one alone). Updating is usually the right choice for a chat you continued elsewhere.\n\nConversations from Claude Code on this computer also appear on the shelf without importing; they are grouped by working directory at first. See the notes below for prerequisites and limits."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/03-preview.png",
+          "caption": "Import preview: uncheck any conversation before it is written to the shelf"
+        },
+        {
+          "type": "prose",
+          "text": "**Web chats (Doubao, Kimi, …)**: these sites have no export file. Click **Capture from web…** on the shelf and drag the “Save to Recto” button to your bookmarks bar. Then open a conversation and click the bookmark — the script scrolls through the chat, captures the whole thing (formulas keep their original LaTeX), and writes it straight to your shelf. Everything stays on your own machine; no server is involved."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/03-bookmark.png",
+          "caption": "Click Capture from web…: drag “Save to Recto” to your bookmarks bar, then click it on any chat page"
+        },
+        {
+          "type": "prose",
+          "text": "Right-click a book to rename it or move it to another group. Right-click a chapter to rename it, delete it, or split the book from that chapter onwards.\n\n**Groups**: right-click a group heading to rename it or delete the group. Deleting a group only dissolves the group — its books return to **Unplaced**, and the conversations themselves are untouched. Click a group heading to collapse or expand it; the state is remembered, and you can also Tab to the heading and press Enter or Space.\n\nAll of this only changes **how the content is arranged**. The original conversation is never modified.\n\nTry it: open **Import…**, pick any export file and see whether you can uncheck a conversation in the preview. Then right-click a book on the shelf and look at the available actions."
+        },
+        {
+          "type": "prose",
+          "text": "**AI arrange** — the **Unplaced** and **Imported** groups have an **AI arrange** button next to their heading. The AI reads each book's title and opening and suggests a group for it; you then review every book: move it to an existing group, accept a new group the AI proposed, type your own group name, or leave that book where it is. **AI only decides which group a book belongs to — it never renames, re-chapters or merges content.** The first time, it asks for a classification dimension (for example “by project” or “by month”); leave it blank and the AI infers one from your groups."
+        },
+        {
+          "type": "prose",
+          "text": "**Claude Code history on this computer** does not appear automatically just because the app is installed. Five things to know:\n\n· **Prerequisite**: Claude Code must be installed and actually used on this computer. If it is not, no books appear.\n· **Location**: the history lives in `C:\\Users\\<you>\\.claude\\projects`. Check there first when asking “why is there no book?”.\n· **Unit**: one session = one book. New sessions start in **Unplaced**. A session with **zero human messages is discarded** (for example, records created only by `claude -p`).\n· **Read-only**: the app never modifies those files. If you delete the history, the book disappears; its highlights remain in `annotations.json`, but become orphans that cannot find their source text.\n· **Not live**: new sessions appear only after you return to the shelf or refresh."
+        },
+        {
+          "type": "prose",
+          "text": "> [!paid] **Paid feature** — the AI call that produces arrange suggestions needs a licence (the 7-day trial covers it). Applying the suggestions does not call a model and costs nothing. See chapter 9 for buying and activation."
+        }
+      ]
+    },
+    {
+      "id": "04",
+      "question": "How do highlights work?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Select a piece of text in the page and a small toolbar appears with four kinds: **Important ★**, **To-do ☐**, **Question ?**, **Material ✂**. Click one and the highlight is saved.\n\nThe four sentences below are real example highlights that ship with this tutorial — use them to compare the styles:\n\nThis sentence is marked as Important.\n\nThis sentence is marked as To-do.\n\nThis sentence is marked as Question.\n\nThis sentence is marked as Material."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/04-highlight.png",
+          "caption": "Four kinds of highlight, and the toolbar that appears when you select text"
+        },
+        {
+          "type": "prose",
+          "text": "Besides different colours, each kind uses a different underline — solid, dashed, dotted, double. The style is not colour-only, so it still works for colour-blind readers, in dark mode, and in black-and-white printing.\n\nTo write a note: **click a highlight you made**. A small card opens where you can type. A highlight with a note gets a ✎ at the end.\n\nTo change the kind: **right-click** the highlight. The first row of the menu is the four kinds.\n\n**Long notes**: the little card only shows the first few lines. Click **Expand** to see the quoted text and the whole note in the right rail; you can edit or delete it there too, and **← Back** returns you to the previous card."
+        },
+        {
+          "type": "prose",
+          "text": "**Ask AI**: with text selected, click **Ask AI** in the toolbar. The AI answers using the **whole chapter** as context, not just the sentence. A drawer slides up from the bottom; every message in it has a **Reply** action that quotes that message and asks a follow-up. You can also right-click an existing highlight and choose Ask AI. This needs an API key (chapter 7) and a licence or the 7-day trial (chapter 9).\n\nHighlights and notes never leave your computer."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/04-ask-ai.png",
+          "caption": "Ask AI: the answer uses the whole chapter as context, not just the selected sentence"
+        },
+        {
+          "type": "prose",
+          "text": "> [!paid] **Paid feature** — Ask AI calls a model, so it needs a licence (the 7-day trial covers it). Reading, highlighting and writing notes are unaffected. See chapter 9 for buying and activation."
+        },
+        {
+          "type": "prose",
+          "text": "**Annotation list** — at the bottom of the left pane there is **☰ Annotations**. It collects every highlight, note and Ask-AI thread across the shelf in one page: switch the scope at the top (whole shelf, one group, or this book), and switch between two sorts — **In order** (by book and chapter) and **By kind** (important / todo / question / material / Ask AI). Click any card to jump back to the passage; Ask-AI entries expand in place. The page remembers where you were."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/04-annlist.png",
+          "caption": "The annotation list: three scopes, two sorts, click a card to jump back"
+        },
+        {
+          "type": "prose",
+          "text": "**Deleting from the annotation list** — every row in the **My notes / Ask AI** list at the bottom of the left pane supports **right-click → delete**. Choose **Delete this note** and confirm. An **unmatched** note whose original text has changed has no highlight to right-click in the page, so this list is the only place to remove it; its menu says **Delete this unmatched note**. Deleting removes only that annotation, never the original text, and cannot be undone. The four sample annotations in the built-in tutorial are read-only."
+        }
+      ]
+    },
+    {
+      "id": "05",
+      "question": "Cards and search?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "The search box at the top of the side rail searches **the whole shelf**. Results are grouped by book, each hit shows the sentence with some context, and clicking one jumps to that exact place in the original.\n\nThe funnel button to the right of the search box limits the search scope: it opens a checkable tree of **groups → books → chapters**, so you can search only a few books or chapters. When only some chapters under a group or book are checked, that row is highlighted and its checkbox shows a partial (mixed) state."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/05-search.png",
+          "caption": "Search results grouped by book, with the context of each hit"
+        },
+        {
+          "type": "prose",
+          "text": "There are two kinds of cards in the text:\n\n· **File-change card** — click it to see a line-by-line diff in the side rail.\n· **Command-output card** — click it to see the full stdout.\n\nHere is a file-change card. Click it:"
+        },
+        {
+          "type": "tool",
+          "tool": "Edit",
+          "input": {
+            "file_path": "demo/greeting.py",
+            "old_string": "def greet(name):\n    return 'hello ' + name",
+            "new_string": "def greet(name):\n    if not name:\n        return 'hello, stranger'\n    return f'hello {name}'"
+          },
+          "result": "The file demo/greeting.py has been updated.",
+          "result_data": {
+            "type": "update",
+            "filePath": "demo/greeting.py",
+            "structuredPatch": [
+              {
+                "oldStart": 8,
+                "oldLines": 2,
+                "newStart": 8,
+                "newLines": 4,
+                "lines": [
+                  " def greet(name):",
+                  "-    return 'hello ' + name",
+                  "+    if not name:",
+                  "+        return 'hello, stranger'",
+                  "+    return f'hello {name}'"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "prose",
+          "text": "And here is a command-output card:"
+        },
+        {
+          "type": "tool",
+          "tool": "Bash",
+          "input": {
+            "command": "python -m pytest tests/test_layout.py -q"
+          },
+          "result": "12 passed in 0.41s",
+          "result_data": {
+            "stdout": "12 passed in 0.41s"
+          }
+        },
+        {
+          "type": "prose",
+          "text": "Click an image in the text and it opens in the side rail; click it again there to view it full screen.\n\nTry it: search for the word **rail** and click a result to jump back to the text."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/05-card.png",
+          "caption": "Click a command-output card: the full stdout opens in the side rail"
+        },
+        {
+          "type": "prose",
+          "text": "**Markdown preview cards** — sometimes the AI wraps a whole document in a code block that starts with three backticks and `markdown`. Recto shows it as a card instead of raw source, with **Preview** and **Code** tabs and **Preview** selected by default. Headings, lists and bold text inside render normally. Switch to **Code** to see the original Markdown and copy it. Text in the preview can still be selected and highlighted; the anchor stays on the outer block, not on the card's inner parts."
+        }
+      ]
+    },
+    {
+      "id": "06",
+      "question": "Reading modes?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**A− / A＋** at the bottom right change the text size. The setting is remembered, so the book looks the same the next time you open it.\n\n**Turn page / Scroll**: click the button at the bottom right to switch. Scrolling is the default and suits long passages. Page mode shows one screen per page, like a paper book; two ‹ › buttons appear beside the page, and ← / → / PageUp / PageDown also work. The footer shows your progress through this chapter and the whole book, plus how many characters are left.\n\nTry it: switch to page mode, press PageDown a few times, then switch back. Neither mode loses your highlights or your reading position."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/06-pager.png",
+          "caption": "Page mode: one screen per page, progress in the footer"
+        }
+      ]
+    },
+    {
+      "id": "07",
+      "question": "How do I get an API key?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**You can skip this chapter only if you do not need the AI features.** Reading, highlights, notes and search work without a key. **Ask AI, chat inside a book, AI re-chaptering and AI arrange all call a model, so they need one.**\n\nAsk AI uses the model you configure in Settings — not the model that produced the imported conversation, and not a web chat. Each question sends the selected passage plus its chapter, and the cost is billed to your provider account.\n\nThese features call the model directly from your computer. You bring your own key; the app never provides one.\n\nWhere to get a key:\n\n· **OpenAI** — platform.openai.com → API keys.\n· **Anthropic (Claude)** — console.anthropic.com → API keys. Use the \"Anthropic\" preset; the model name is the full Claude model ID.\n· **OpenRouter** — openrouter.ai/keys. One key gives you models from many providers; the model name looks like `openai/gpt-5.5`.\n· **DeepSeek** — platform.deepseek.com → API keys. Usually the cheapest preset; use model `deepseek-flash`, or `deepseek-v4-pro` for stronger reasoning.\n· **Local (Ollama)** — no key needed. Choose \"Custom\", set the endpoint to `http://127.0.0.1:11434/v1`, and use the model you pulled.\n\nThen open **Settings** (bottom right) and fill in:\n\n1. **Provider** — pick a preset; the endpoint is filled in for you.\n2. **Endpoint** — anything that speaks the OpenAI /chat/completions format.\n3. **Model** — copy the exact name from the provider's console.\n4. **API key** — paste it. It is stored only in `settings.json` in your data folder and is sent nowhere except to the endpoint you chose.\n\nClick **Test connection**. A short \"Connected · model · ms\" line means you are ready."
+        },
+        {
+          "type": "prose",
+          "text": "**Step 3: enter it in Settings.** Click **Settings** at the bottom right, then fill in **AI service**:\n\n1. **Provider** → `DeepSeek`. The base URL fills in automatically (`https://api.deepseek.com/v1`).\n2. **Model** → `deepseek-flash` — 1M context and a thinking mode, good for long conversations; use `deepseek-v4-pro` if you want stronger reasoning.\n3. **API key** → paste the `sk-…` you just copied.\n4. Click **Test connection**. “Connected · deepseek-flash · … ms” means you're set.\n\nModel names change over time. If one is renamed, edit the **Model** field — no need to reinstall the app. [DeepSeek's docs](https://api-docs.deepseek.com/) is the source of truth."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/07-settings.png",
+          "caption": "Settings: provider, endpoint, model and API key"
+        },
+        {
+          "type": "prose",
+          "text": "You pay the provider directly for what you use. The app only records usage locally; it never bills you."
+        },
+        {
+          "type": "prose",
+          "text": "> [!note] **An API key is not a licence** — the key pays your model provider; the licence (or the 7-day trial) unlocks Recto's AI features. You need both. See chapter 9 for licensing and purchase."
+        }
+      ]
+    },
+    {
+      "id": "08",
+      "question": "Costs, re-chaptering and where my data lives?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "These features call a model and therefore cost money, billed by your provider per token. All of them also need a licence or the 7-day trial (chapter 9):\n\n· **Ask AI** — ask about a selected passage, with the chapter as context (see the highlights chapter).\n· **AI re-chaptering** — replaces \"one question = one chapter\" with chapters grouped by topic. Open a book, then use **AI re-chapter** under its title. The confirmation box shows how many conversations are involved, how many are eligible, and an estimate. Ineligible ones are skipped for free. It re-chapters by **source conversation**, so other books that share that conversation change too. A backup is written first."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/08-rechapter.png",
+          "caption": "AI re-chapter under the book title (imported books and live chats only)"
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/08-rechapter-confirm.png",
+          "caption": "The confirmation shows how many conversations are eligible and the estimated cost"
+        },
+        {
+          "type": "prose",
+          "text": "The built-in tutorial and books created with **+ New chat** cannot be re-chaptered: the tutorial's chapters are fixed, and a live chat grows with every message.\n\nCosts: each call records the tokens used and, when the model's price is known, shows an estimate in USD and RMB. Providers change prices often. Use **Update price list** in Settings to refresh the local catalog; until then the app falls back to the prices bundled with this build. If a model's price is unknown, no amount is shown rather than a wrong one.\n\nYour data: books, highlights, images and settings live in `%APPDATA%\\ai-chat-book\\library`. The trial record `trial.json` and the licence file `license.json` live in the same folder."
+        },
+        {
+          "type": "prose",
+          "text": "To back up, copy the whole `library` folder. To move to another computer, put it back in the same place.\n\nUninstalling the app **does not** delete that folder. The built-in tutorial travels with the app and does not take space in your data folder.\n\nClosing the browser tab does not quit the app. To quit completely, open the **Application** section in Settings and click **Quit app**.\n\nLaunching the shortcut again does not start a second copy; it opens the copy that is already running."
+        },
+        {
+          "type": "prose",
+          "text": "> [!paid] **Paid feature** — in-book chat, tutor mode, Ask AI, AI re-chaptering and AI arrange all need a licence; everyone gets a 7-day free trial. Reading, importing, highlights, notes, the annotation list and search stay free. See chapter 9 for buying and activation."
+        }
+      ]
+    },
+    {
+      "id": "09",
+      "question": "What is free, what costs money, and how do I buy?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**Free forever**: reading, importing, search, highlights, notes, the annotation list, page mode and text size. These work offline and never stop working because you have not paid.\n\n**Requires a licence**: Ask AI, AI re-chaptering, in-book chat, tutor mode, and the AI call behind **AI arrange** (applying its suggestions is free). **Test connection** and **Update price list** are free too.\n\nA licence unlocks those AI features only. Model usage is still billed by your own provider through your own API key (chapter 7)."
+        },
+        {
+          "type": "prose",
+          "text": "> [!note] **7-day trial**\n> Everyone gets a 7-day trial: no email, no card, no trial code to ask for. It starts on **your first successful AI request**, so you can take your time setting up an API key first.\n> The trial is stored in one file on this computer. No account, no network check. After 7 days the AI features lock; reading, importing, highlights, notes, the annotation list and search keep working, and nothing you already have is deleted."
+        },
+        {
+          "type": "prose",
+          "text": "**Buying**: open **Settings → Licence**, click **Buy Recto** (or open the [purchase page](https://recto-privacy.netlify.app/buy.html)). Email GeRui2936@163.com **before paying** — say which payment method you will use: **WeChat Pay** (¥14, recommended in China, scan the QR code on the page) or **PayPal** ($1.99). After paying, email the receipt and the address you want shown on the licence; you usually get the code within one working day. Paste it in the same place and click **Activate** — activation is fully offline.\n\nPrice: **$1.99** (about ¥14) one-time. No subscription and no time-limited promotion. One licence per person, usable on your own computers, no expiry. The purchase page is the source of truth for the current price."
+        },
+        {
+          "type": "prose",
+          "text": "**Referrals reward the inviter**: if a friend gives your email address or licence ID when they buy, the referral counts. One successful referral makes your own licence free; if you already bought one, we refund it in full ($1.99). Referrals are checked and issued by hand; one per purchase, and you cannot refer yourself."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/09-license.png",
+          "caption": "Settings → Licence: trial days left, the purchase link and the activation box"
+        },
+        {
+          "type": "prose",
+          "text": "> [!note] **Licence and trial checks happen on your machine**, offline, with no account. To move to another computer, activate the same code there."
+        },
+        {
+          "type": "prose",
+          "text": "**Questions or suggestions?** Email [GeRui2936@163.com](mailto:GeRui2936@163.com). Ask before buying, report a problem, or suggest a feature — you will usually get a reply within one working day."
+        }
+      ]
+    },
+    {
+      "id": "10",
+      "question": "How do in-book chat and tutor mode work?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**Chat inside a book**: **+ New chat** creates an empty book; type at the bottom and each answer is appended to the book, like continuing a conversation. The cost of each turn is shown next to the input box.\n\n**Tutor mode** is a book that learns with you. Open it from **+ New chat ▾** at the top of the shelf and choose **Tutor mode**; the chat box appears at the bottom. The difference is not the interface but how the AI answers — it acts as a teacher first, rather than dumping all the knowledge at once."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/08-live-chat.png",
+          "caption": "Chat inside a book: a new book starts empty and grows with each message"
+        },
+        {
+          "type": "prose",
+          "text": "**The first turn only asks; it does not teach.** After you say what you want to learn, the AI asks 2–3 questions: your goal, your current level, and how much time you can spend each time. Then it restates its understanding in one sentence and gives a 3–6 step plan; each step should be a checkable result you can finish in 20–40 minutes. The plan is written into the book as a task list and also appears in the **Learning plan** panel on the left."
+        },
+        {
+          "type": "prose",
+          "text": "**Using the panel.** Tick a step when you finish it — progress is stored on your computer (a `plan.json` next to the conversation) and never changes the text of the book. Clicking a step puts “Let's start step N: …” into the input box but **does not send it**; add your own question first if you like."
+        },
+        {
+          "type": "prose",
+          "text": "**Replan** at the top of the panel is an ordinary message too: it appears as a new chapter, and it does not secretly make a second AI call. It keeps the steps you have already ticked where possible. If the reply does not contain a usable task list, the old plan is kept and the panel tells you."
+        },
+        {
+          "type": "prose",
+          "text": "**Cost and limits.** Every message in tutor mode (including **Replan**) is one model request, billed by your provider per token; there is no hidden second request. Like Ask AI and in-book chat, it needs a licence or the 7-day trial (chapter 9). The available models, context length and rate limits come from the provider you configured; models that are weak at long conversations will produce weaker plans. **Stop** never saves a half-finished answer, and you can retry."
+        },
+        {
+          "type": "prose",
+          "text": "**Practice cards.** Tutor mode can now produce interactive practice cards: the question, options, submit button and explanation all live in the book. Imported chats with the same components work too — see Chapter 11."
+        },
+        {
+          "type": "prose",
+          "text": "> [!paid] **Paid feature** — every message in tutor mode calls a model and needs a licence (the 7-day trial covers it). Reading an existing conversation and ticking plan steps do not need a licence. See chapter 9 for buying and activation."
+        }
+      ]
+    },
+    {
+      "id": "11",
+      "question": "How do imported images and interactive cards work?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "ChatGPT replies sometimes contain interface components: cards, badges, single-choice questions and a submit button. Recto renders them as real controls, not code — options can be selected, buttons can be clicked, and a quiz at the end of a reply works normally.\n\nImages are different. An export usually contains the image description, not the image bytes. Recto shows a placeholder with **“Right-click to bind or change this image”** below it."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/11-import-image.png",
+          "caption": "Below the placeholder: right-click to bind or change the image"
+        },
+        {
+          "type": "prose",
+          "text": "**Right-click** the placeholder and choose an image from this computer. Picked the wrong one? Right-click the same image again to replace it. Binding only records a mapping beside the book; it **never changes the original conversation**, and it does not invalidate AI chaptering — chapters you already generated stay."
+        },
+        {
+          "type": "image",
+          "src": "/tutorial/en/11-import-quiz.png",
+          "caption": "Single-choice options and submit buttons in imported books are real controls"
+        },
+        {
+          "type": "prose",
+          "text": "Tutor mode can produce the same practice cards: the AI asks a single-choice question, you pick an answer and submit, and it grades it. Compatible models such as DeepSeek can output these components when the prompt asks for them.\n\nTry it: open an imported book with images and right-click a placeholder to bind one; then find a reply with a quiz, select an option, and see the submit button become active."
+        }
+      ]
+    },
+    {
+      "id": "12",
+      "question": "Can I get a deleted book back?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Yes. Deleting a book does **not** destroy it right away: the book leaves the shelf and moves to **Deleted**, where you decide whether to restore it or delete it permanently.\n\nTo delete, **right-click a book → “Delete this book”**. Books in **My conversations** show “Delete this conversation”; imported books also show “Delete this book”. Both go to **Deleted** first. The built-in tutorial is read-only: no context menu appears and it cannot be deleted.\n\nDeleting a **group** is not the same thing: the group is dissolved and its books return to **Unplaced**, not to the recycle bin (see chapter 3)."
+        },
+        {
+          "type": "prose",
+          "text": "Open the recycle bin from the filter button at the top of the left pane: choose **Deleted** at the bottom of the list (choose it again to leave). Each entry shows the title, the group it came from and the deletion date, with only two buttons: **Restore** and **Delete permanently**. Books in **Deleted** cannot be opened for reading.\n\n**Restore** puts the book back on the shelf. A book that was in **Unplaced** returns there; otherwise it goes back to its old group, and if that group no longer exists, a group with the same name is recreated. Highlights and notes are untouched."
+        },
+        {
+          "type": "prose",
+          "text": "**Delete permanently** cannot be undone. For books from Claude Code, Codex CLI, Kimi Code, Gemini CLI or DeepSeek, it removes Recto's archived copy of the sessions; **the original files in the source client are never touched**, but the book and its text will not come back in Recto. For **My conversations** and imported books, it deletes the copy Recto itself stored.\n\nDeleting one book does not damage shared content: if another visible book still uses the same source session, that archive is kept. Recto also remembers the deletion, so automatic backup will not copy back a session that no visible book uses any more."
+        },
+        {
+          "type": "prose",
+          "text": "> [!note] **Two levels of deleting.** Delete only moves a book to **Deleted**, where you can restore it. Delete permanently is what actually removes Recto's copy. If you are unsure, delete first and decide later."
+        },
+        {
+          "type": "prose",
+          "text": "Try it: right-click a book you do not need, choose **Delete this book**, then open the filter and choose **Deleted** to look at the two buttons. The built-in tutorial cannot be deleted, so you can use it as a reference."
+        }
+      ]
+    },
+    {
+      "id": "13",
+      "question": "What are the AI source labels and how do I filter by them?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "A source label next to a book's title says which AI its text came from: books captured from a local command-line tool show **Claude Code**, **Codex CLI**, **Kimi Code**, **Gemini CLI** or **DeepSeek**; books brought in through **Import…** show **ChatGPT**, **Claude**, **Kimi** or **Doubao** according to the export file. The label only says where the text came from; it does not affect reading, highlights or notes.\n\nIf a book draws on several sources, the labels are joined with **·**, for example **Claude Code · Kimi Code**. **My conversations** and the built-in tutorial have no label; imported books whose platform cannot be identified (a pasted conversation, for instance) have none either."
+        },
+        {
+          "type": "prose",
+          "text": "The labels are there to filter the shelf. Next to the **Shelf** heading there is a source-filter button: with nothing selected it reads **All**; with one source it shows that name; with several it shows a summary such as **Claude… (2)** (the first source plus the total). Click it and a list of checkboxes opens: check one to show only that source, check several to combine them. A book with several labels stays visible when any one of them is checked. Click **All** to clear the selection.\n\nFiltering is only a **view**: it never moves, renames or deletes a book. Groups with no matching book are hidden entirely instead of leaving an empty shell; clear the filter and they come back."
+        },
+        {
+          "type": "prose",
+          "text": "**Deleted** sits at the bottom of the filter panel, below a thin divider, and is mutually exclusive with the sources: choosing it shows the recycle bin (source checks are cleared), while checking any source leaves the recycle-bin view (see chapter 12 for the recycle bin). The filter row normally appears only when at least one book on the shelf has a label; it also appears when **Deleted** contains a book, so the recycle bin stays reachable."
+        },
+        {
+          "type": "prose",
+          "text": "Try it: open the filter, check **Claude Code** and watch the shelf narrow to that source; check **ChatGPT** to show both, and the button becomes **Claude Code… (2)**; click **All** to clear it and return to the full shelf. Nothing on the shelf is moved by any of this."
+        }
+      ]
+    },
+    {
+      "id": "14",
+      "question": "Can AI sessions disappear? How do I back them up?",
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Yes. **Claude Code keeps local chat history for 30 days by default**, then deletes the session files; Codex CLI, Kimi Code, Gemini CLI and DeepSeek sessions can also disappear after a client reinstall, a cache clear, or the client rotating its own history.\n\nRecto reads those files live: when the source is gone, the book text is gone too. Titles, chapters and annotations remain, but the text cannot be shown."
+        },
+        {
+          "type": "prose",
+          "text": "**Automatic backup is on by default.** Open **Settings → AI session archive** and keep **“Automatically back up AI sessions when Recto opens”** checked. On every launch, Recto copies sessions from the supported clients into its own library in the background, without blocking the first screen. On first launch it may also ask once whether to keep automatic backup on.\n\nThe same section has **Back up now**, which runs an incremental backup immediately, and shows how many sessions are in the archive and when it last ran. Backups are incremental: only new or changed files are copied. Once a session has been backed up, the book stays readable even if the source file is deleted."
+        },
+        {
+          "type": "prose",
+          "text": "**Only care about a few important books?** On the shelf, **right-click the book → “Pin this book (back up its sources)”**. It ignores the automatic-backup switch and immediately copies that book's source sessions into the archive, so the book stays readable after the source files are cleaned up.\n\nPinning only applies to books captured from a CLI. Imported books and **My conversations** already live in Recto's own library, so they have no source session to copy."
+        },
+        {
+          "type": "prose",
+          "text": "**A source has already disappeared?** The top of the shelf shows a warning: **“N books lost their source conversations”**, with three buttons: **Show list**, **Backup settings** and **Got it**. Show list names the affected books; Backup settings opens Settings; Got it hides the warning for those books only, so a newly missing book will warn again.\n\n**To change Claude Code's retention**, add `\"cleanupPeriodDays\": 36500` to `~/.claude/settings.json`. The **Copy setting** button in Settings copies exactly that."
+        },
+        {
+          "type": "prose",
+          "text": "> [!note] **A backup is not the source file.** Auto-backup only copies sessions into Recto's library; it never changes or deletes the source client's files. Permanently deleting a book removes only Recto's archived copy — the original conversation in the source client stays (see chapter 12)."
+        },
+        {
+          "type": "prose",
+          "text": "Try it: open **Settings → AI session archive** and check that automatic backup is on; then right-click a book captured from a CLI and look for **Pin this book (back up its sources)**."
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "anchor": "tut-en-04-a:0.2",
+      "color": "important",
+      "exact": "This sentence is marked as Important.",
+      "body": "Tutorial example: Important. For conclusions and key decisions."
+    },
+    {
+      "anchor": "tut-en-04-a:0.3",
+      "color": "todo",
+      "exact": "This sentence is marked as To-do.",
+      "body": "Tutorial example: To-do. A reminder to come back to this."
+    },
+    {
+      "anchor": "tut-en-04-a:0.4",
+      "color": "question",
+      "exact": "This sentence is marked as Question.",
+      "body": "Tutorial example: Question. Something still unresolved."
+    },
+    {
+      "anchor": "tut-en-04-a:0.5",
+      "color": "material",
+      "exact": "This sentence is marked as Material.",
+      "body": "Tutorial example: Material. Something to quote or reuse later."
+    }
+  ]
+}
