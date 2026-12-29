@@ -12,7 +12,7 @@
 
 // ⚠ query 必须和 main.js 里的 md.js 完全一致，否则浏览器会当成
 // 两个模块分别加载（页面上同时存在两份渲染器，改了一份另一份还是旧的）。
-import { renderMarkdown, linksOnlyHtml } from './md.js?v=54';
+import { renderMarkdown, linksOnlyHtml } from './md.js?v=55';
 import { t, fmtNumber } from './i18n.js?v=5';
 
 // 字典是启动后异步加载的，所以这里**不能**在模块顶层调用 t() 建常量表 ——

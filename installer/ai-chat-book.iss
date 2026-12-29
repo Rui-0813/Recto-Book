@@ -11,10 +11,10 @@
 ; 是**数据事故**，不是"清理干净"。升级/卸载都只动程序目录。
 ;
 ; 版本号由构建脚本传入：
-;     ISCC.exe /DAppVersion=0.3.11 ai-chat-book.iss
+;     ISCC.exe /DAppVersion=0.3.12 ai-chat-book.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.3.11"
+  #define AppVersion "0.3.12"
 #endif
 
 ; 固定 AppId —— 升级时靠它认出"这是同一个应用"，改了就变成两个程序。

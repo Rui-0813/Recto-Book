@@ -11,7 +11,7 @@
  */
 
 import { t } from './i18n.js?v=5';
-import { info } from './editmenu.js?v=48';
+import { info } from './editmenu.js?v=50';
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);

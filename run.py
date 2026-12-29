@@ -939,6 +939,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json(api.search(
                     q, lang=lang, scope=api.parse_search_scope(scope)))
 
+            # 书架结构搜索：分组 / 书名 / 章节名。
+            if path == "/api/shelf/search":
+                qs = parse_qs(urlparse(self.path).query)
+                q = qs.get("q", [""])[0]
+                return self._send_json(api.shelf_search(q, lang=lang))
+
             # 搜索范围筛选用：分组 → 书 → 章节（只有 id 和标题）。
             if path == "/api/search/scope":
                 return self._send_json(api.search_scope_payload(lang))
@@ -1117,7 +1123,8 @@ class Handler(SimpleHTTPRequestHandler):
         query = parse_qs(urlparse(self.path).query)
         try:
             if preview:
-                return self._send_json(api.import_preview(tmp, name))
+                return self._send_json(api.import_preview(
+                    tmp, name, lang=self._request_lang()))
             picks = None
             if "pick" in query:
                 picks = self._parse_picks(query.get("pick", [""])[0])
@@ -1158,10 +1165,34 @@ class Handler(SimpleHTTPRequestHandler):
                 {"error": "请求体必须是 JSON 对象",
                  "code": "import.paste_bad_payload"}, status=400, headers=cors)
         try:
-            result = api.import_paste(body)
+            result = api.import_paste(body, lang=self._request_lang())
         except UserValueError as exc:
             return self._send_json(exc.as_payload(), status=400, headers=cors)
         return self._send_json(result, headers=cors)
+
+    def _share_import(self, body, *, preview: bool) -> None:
+        """``POST /api/import/share`` / ``…/share/preview`` —— 抓 ChatGPT 分享链接。
+
+        请求体是 JSON ``{url, picks?}``（和上传接口不同，不是原始字节）。
+        抓页面在服务端做：页面里的图片也要由服务端下载落地。
+        """
+        if not isinstance(body, dict):
+            return self._send_json(
+                {"error": "请求体必须是 JSON 对象",
+                 "code": "import.share_bad_payload"}, status=400)
+        try:
+            if preview:
+                return self._send_json(api.import_share_preview(
+                    body, lang=self._request_lang()))
+            picks = body.get("picks")
+            if picks is not None and not isinstance(picks, list):
+                return self._send_json(
+                    {"error": "picks 必须是数组",
+                     "code": "import.share_bad_payload"}, status=400)
+            return self._send_json(api.import_share(
+                body, lang=self._request_lang()))
+        except UserValueError as exc:
+            return self._send_json(exc.as_payload(), status=400)
 
     def do_POST(self):  # noqa: N802
         path = urlparse(self.path).path
@@ -1314,6 +1345,10 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/import/paste":
                 return self._paste_import(body)
 
+            # ChatGPT 公开分享链接导入（预览不落盘 / 写入落成书）。
+            if path in ("/api/import/share/preview", "/api/import/share"):
+                return self._share_import(body, preview=path.endswith("/preview"))
+
             # 给导入书里的 AsyncImage 补一张本地图片。
             if path == "/api/import/image":
                 try:
@@ -1341,7 +1376,7 @@ class Handler(SimpleHTTPRequestHandler):
 
             # 改名 / 删除（只写 overrides.json，不碰源会话与标注）
             if path == "/api/edit":
-                result = api.edit(body)
+                result = api.edit(body, lang=lang)
                 return self._send_json(result, status=400 if result.get("error") else 200)
 
             if path == "/api/ai/ask":
@@ -1351,6 +1386,7 @@ class Handler(SimpleHTTPRequestHandler):
                     body.get("question", ""),
                     body.get("context", ""),
                     lang=lang,
+                    images=body.get("images") or [],
                 ))
 
             # AI 重新分章：每场单独 try/except，逐场失败放在 results 里，
@@ -1360,7 +1396,8 @@ class Handler(SimpleHTTPRequestHandler):
                     result = api.ai_rechapter(
                         str(body.get("book_id") or ""),
                         str(body.get("session_id") or ""),
-                        lang=lang)
+                        lang=lang,
+                        rename_title=bool(body.get("rename_title")))
                 except (ValueError, OSError) as e:
                     if isinstance(e, FileNotFoundError):
                         # 书 id 打错时别把它塞进 {detail} —— 那是一句中文，

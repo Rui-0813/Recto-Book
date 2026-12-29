@@ -39,6 +39,12 @@ class FakeSource:
         self.names = {"s1": "claude-code", "s2": "kimi-code"}
         self.roots: dict[str, object] = {}
 
+    def list_sessions(self):
+        return []
+
+    def mtime_of(self, sid: str) -> float:
+        return 0.0
+
     def source_name(self, sid: str) -> str:
         return self.names.get(sid, "")
 

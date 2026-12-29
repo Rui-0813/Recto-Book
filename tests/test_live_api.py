@@ -103,10 +103,11 @@ def main() -> int:
                 api.chapterize.MIN_CHAPTERS = 2
                 calls: list[str] = []
 
-                def fake_rebuild(engine, session, units, root=None, lang="zh"):
+                def fake_rebuild(engine, session, units, root=None, lang="zh",
+                                 **kwargs):
                     calls.append(lang)
                     return {"chapters": [dict(c) for c in cached],
-                            "cost": 0.0, "cost_known": True,
+                            "title": "", "cost": 0.0, "cost_known": True,
                             "prompt_chars": 0, "target": 0}
 
                 api.chapterize.rebuild = fake_rebuild

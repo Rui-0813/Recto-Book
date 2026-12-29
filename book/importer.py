@@ -36,6 +36,7 @@ import json
 import os
 import re
 import threading
+import urllib.parse
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -83,6 +84,11 @@ _READER_RECIPIENTS = {"", "all", "assistant"}
 #: 它只是**导入过程中的临时 token**，写盘前必须换成 ``/media/...`` 或
 #: 本地化占位文字，库里不会留下 ``asset:``。
 _ASSET_TOKEN_RE = re.compile(r"!\[图片\]\(asset:([^)\s]+)\)")
+
+#: GenUI ``<AsyncImage src="asset:..."/>`` 里的图片 token（分享链接的搜图
+#: 插图 / 生成图）。同一个 assets 表：找到图就换成 ``src="/media/..."``；
+#: 找不到就删掉 src 属性，组件退回查询词占位框（仍可右键补图）。
+_ASSET_SRC_RE = re.compile(r'src="asset:([^"\s]+)"')
 
 #: 从 ChatGPT 导出包里最多搬多少张图。和张数一起限制总字节 ——
 #: 用户可能把整本扫描版 PDF 当附件导出，不能全塞进书库。
@@ -466,9 +472,26 @@ def _pointer_key(pointer: str) -> str:
     * 压缩包成员 ``file_00000000a5a0820cb9553d5e94d472aa.dat``
 
     只保留最后一段，去掉 ``-`` / ``_`` 并转小写，三种写法就能对上。
+
+    分享链接的图片 URL 有些路径最后一段是通用的 ``file``（比如 DeepSeek
+    的 ``files.deepseeksvc.com/api/file?file_id=…``），这时要用查询里的
+    ``file_id`` 做 key，否则所有图都会撞成同一个 "file"。
     """
     s = str(pointer or "").strip()
-    if "://" in s:
+    if s.lower().startswith(("http://", "https://")):
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(s).query)
+        except ValueError:
+            qs = {}
+        for key in ("file_id", "fileId"):
+            vals = qs.get(key) or []
+            if vals and str(vals[0]).strip():
+                s = str(vals[0]).strip()
+                break
+        else:
+            if "://" in s:
+                s = s.split("://", 1)[1]
+    elif "://" in s:
         s = s.split("://", 1)[1]
     s = s.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
     s = re.sub(r"\.(?:dat|png|jpg|jpeg|gif|webp)$", "", s, flags=re.I)
@@ -485,7 +508,10 @@ def _image_pointer(part) -> str:
     if not isinstance(pointer, str):
         return ""
     pointer = pointer.strip()
-    if pointer.lower().startswith(("file-service://", "sediment://")):
+    # http(s) 指针来自 ChatGPT 分享页（图片可直接下载）；导出包里通常是
+    # file-service:// / sediment://，靠 zip 里的字节落地。
+    if pointer.lower().startswith(("file-service://", "sediment://",
+                                   "http://", "https://")):
         return pointer
     return ""
 
@@ -800,20 +826,51 @@ def _book_title(convs: list[dict], filename: str) -> str:
     return "导入的对话"
 
 
-def deduped_titles(convs: list[dict]) -> list[str]:
+def title_key(title: str) -> str:
+    """书名查重用的规范化键：压掉多余空白 + 忽略大小写。"""
+    return " ".join(str(title or "").split()).casefold()
+
+
+def unique_title(title: str, taken) -> str:
+    """书名去重：重名就像文件一样加 ``（1）``、``（2）``……
+
+    ``taken`` 是已被占用的书名（字符串或键的集合都行）。已有「X」时
+    新书叫「X（1）」；「X（1）」也在了就叫「X（2）」。
+    """
+    base = " ".join(str(title or "").split())
+    keys = {title_key(t) for t in (taken or [])}
+    if title_key(base) not in keys:
+        return base
+    n = 1
+    while True:
+        candidate = f"{base}（{n}）"
+        if title_key(candidate) not in keys:
+            return candidate
+        n += 1
+
+
+def deduped_titles(convs: list[dict], taken=None,
+                   keep=None) -> list[str]:
     """按输入顺序返回去重后的书名，**不修改** conv 本身。
 
-    同名对话加 ``(2)``、``(3)`` —— 书架上出现两本「新对话」很难受。
+    同名对话像文件一样加 ``（1）``、``（2）`` —— 书架上出现两本
+    「新对话」很难受。``taken`` 是书架上**已有**的书名（导入的新书
+    要避开它们）；``keep[i]`` 为真表示第 i 段是已有书的更新，保留
+    原名、不改号（否则续聊重导会把自己的书名改掉）。
     做成纯函数是刻意的：预览和写盘必须用同一套标题，但谁都不该偷偷
     改动 ``parse_export`` 的结果（调用方可能还要拿它做别的事）。
     """
-    seen: dict[str, int] = {}
+    keys = {title_key(t) for t in (taken or [])}
     out: list[str] = []
-    for conv in convs:
+    for i, conv in enumerate(convs):
         title = str(conv.get("title") or "")
-        n = seen.get(title, 0) + 1
-        seen[title] = n
-        out.append(f"{title} ({n})" if n > 1 else title)
+        if keep and i < len(keep) and keep[i]:
+            out.append(title)
+            keys.add(title_key(title))
+            continue
+        picked = unique_title(title, keys)
+        keys.add(title_key(picked))
+        out.append(picked)
     return out
 
 
@@ -998,6 +1055,32 @@ def source_index(imports_root: Path | str) -> dict[str, dict]:
     return out
 
 
+def _existing_target(conv: dict, root: Path, index: dict,
+                     total: int = 0, raw_sid: str = "") -> str:
+    """这段对话导入时会不会落到一本已有的书上；返回目标 sid（没有则空）。
+
+    只用于「标题要不要改号」：续聊 / 重复导入沿用原名，不能被书架上
+    的同名规则改成「X（1）」。判断口径和 ``import_bytes`` 的 upsert 一致
+    （source_id 命中单对话书 / 内容 sid 命中 / 旧版整份文件 hash 命中）。
+    """
+    first_block = (conv["messages"][0]["id"] + ":0"
+                   if conv.get("messages") else "")
+    src = str(conv.get("source_id") or "").strip()
+    hit = index.get(src) if src else None
+    if hit and hit.get("conv_count") == 1 and first_block and \
+            str(hit.get("first_block_id") or "") == first_block:
+        return str(hit.get("session_id") or "")
+    content_sid = _selection_sid([conv])
+    meta = _peek_book_meta(root / f"{content_sid}.jsonl")
+    if meta is not None and _same_conversation(meta, conv, first_block):
+        return content_sid
+    if total == 1 and raw_sid:
+        meta = _peek_book_meta(root / f"{raw_sid}.jsonl")
+        if meta is not None and _same_conversation(meta, conv, first_block):
+            return raw_sid
+    return ""
+
+
 def _check_not_shorter(target: Path, conv: dict) -> None:
     """更新前校验「只追加」：新对话比书里短就拒绝，别静默丢后半段。
 
@@ -1018,21 +1101,44 @@ def _render_asset_text(text: str, assets: dict[str, dict], sid: str,
                        media_root: Path | str, lang: str) -> str:
     """把 ``asset:`` token 换成 ``/media/...`` 或本地化占位。"""
     missing = _MISSING_IMAGE.get(lang, _MISSING_IMAGE["zh"])
+    saved: dict[str, str | None] = {}
 
-    def repl(match: re.Match) -> str:
-        key = _pointer_key(match.group(1))
+    def materialize(pointer: str) -> str | None:
+        key = _pointer_key(pointer)
+        if key in saved:
+            return saved[key]
         asset = assets.get(key)
         if not asset:
-            return missing
+            saved[key] = None
+            return None
+        if asset.get("existing"):
+            # 续导图片时复用上一批已经落盘的文件，不重复写盘
+            rel = f"/media/{sid}/{asset['existing']}"
+            saved[key] = rel
+            return rel
         try:
             path = media.save_bytes(Path(media_root) / sid,
                                     "import-" + key[:16],
                                     asset["mime"], asset["data"])
         except OSError:
-            return missing
-        return f"![图片](/media/{sid}/{path.name})"
+            saved[key] = None
+            return None
+        rel = f"/media/{sid}/{path.name}"
+        saved[key] = rel
+        return rel
 
-    return _ASSET_TOKEN_RE.sub(repl, text)
+    def repl(match: re.Match) -> str:
+        rel = materialize(match.group(1))
+        return f"![图片]({rel})" if rel else missing
+
+    def repl_src(match: re.Match) -> str:
+        rel = materialize(match.group(1))
+        return f'src="{rel}"' if rel else ""
+
+    text = _ASSET_TOKEN_RE.sub(repl, text)
+    if 'src="asset:' in text:
+        text = _ASSET_SRC_RE.sub(repl_src, text)
+    return text
 
 
 def _materialize_assets(conv: dict, assets: dict[str, dict], sid: str,
@@ -1365,11 +1471,15 @@ def import_bytes(raw: bytes, filename: str = "", *,
                  imports_root: Path | str | None = None,
                  imported_at: str = "", picks=None,
                  media_root: Path | str | None = None,
-                 lang: str = "zh") -> dict:
+                 lang: str = "zh",
+                 extra_assets: dict[str, dict] | None = None,
+                 taken_titles: list[str] | None = None) -> dict:
     """把一份文件的内容导入书库：**每段对话写成一本书**。
 
     重复导入不报错，逐本返回 ``duplicate`` —— 用户再次双击同一份导出
     是很自然的行为。``picks`` 是勾选的对话下标（``None`` = 全选）。
+    ``taken_titles`` 是书架上已有的书名：新书重名时像文件一样加
+    ``（1）``、``（2）``。
 
     续聊更新：同一个 ``source_id`` 命中**单对话**旧书时沿用旧 sid 原地
     重写（消息 id 不变，划线不丢）；命中旧的多对话合并书时视为未命中，
@@ -1383,9 +1493,21 @@ def import_bytes(raw: bytes, filename: str = "", *,
         media_root = root.parent / "media"
     # 真正写盘时才读 ZIP 里的图片字节；预览走 parse_export 的默认值。
     parsed = parse_export(raw, filename, with_assets=True)
+    # 分享链接导入：图片不在 zip 里，由调用方先下载好按同样的指针 key 传来。
+    if extra_assets:
+        assets = dict(parsed.get("assets") or {})
+        for key, asset in extra_assets.items():
+            assets.setdefault(key, asset)
+        parsed["assets"] = assets
     total = len(parsed["conversations"])
+    index = source_index(root)
+    raw_sid = hashlib.sha256(raw).hexdigest()[:32]
     # 标题去重必须在 select 之前算：预览用同一份列表，两边编号才能对上。
-    titles = deduped_titles(parsed["conversations"])
+    # 已有书的更新行保留原名；新书避开书架上已有的书名。
+    keep = [bool(_existing_target(conv, root, index, total, raw_sid))
+            for conv in parsed["conversations"]]
+    titles = deduped_titles(parsed["conversations"], taken=taken_titles,
+                            keep=keep)
     title_by_key = {
         str(conv.get("key") or ""): titles[i]
         for i, conv in enumerate(parsed["conversations"])
@@ -1397,8 +1519,6 @@ def import_bytes(raw: bytes, filename: str = "", *,
         imported_at = now.strftime("%Y-%m-%dT%H:%M:%S.") + \
             f"{now.microsecond // 1000:03d}Z"
 
-    index = source_index(root)
-    raw_sid = hashlib.sha256(raw).hexdigest()[:32]
     claimed_sources: set[str] = set()
     claimed_sids: set[str] = set()
     plans: list[dict] = []
@@ -1699,7 +1819,8 @@ def import_messages(messages: list[dict], title: str = "", *,
                     filename: str = "", source: str = "paste",
                     imports_root: Path | str | None = None,
                     imported_at: str = "", sid: str = "",
-                    id_key: str = "", source_id: str = "") -> dict:
+                    id_key: str = "", source_id: str = "",
+                    taken_titles: list[str] | None = None) -> dict:
     """把**已经切好的**消息列表写成书（粘贴导入 / 书签脚本走这条）。
 
     和 :func:`import_bytes` 的区别只在入口：那份是解析文件，这份是解析
@@ -1742,10 +1863,14 @@ def import_messages(messages: list[dict], title: str = "", *,
     if not title:
         first = next((m["text"] for m in cleaned if m["role"] == "human"), "")
         title = _clip(first, 24) or _clip(cleaned[0]["text"], 24)
+    book_title = _clip(title, 60)
+    if taken_titles:
+        # 书架上已有同名书：新书像文件一样加（1）（2）……
+        book_title = unique_title(book_title, taken_titles)
 
     conv = {
         "key": key,
-        "title": _clip(title, 60),
+        "title": book_title,
         "source_id": source_id,
         "messages": cleaned,
     }
@@ -1795,7 +1920,8 @@ def import_messages(messages: list[dict], title: str = "", *,
 def import_path(path: Path | str, filename: str = "", *,
                 imports_root: Path | str | None = None,
                 picks=None, media_root: Path | str | None = None,
-                lang: str = "zh") -> dict:
+                lang: str = "zh",
+                taken_titles: list[str] | None = None) -> dict:
     """从磁盘上的临时文件导入（HTTP 上传走这条）。"""
     p = Path(path)
     try:
@@ -1807,4 +1933,5 @@ def import_path(path: Path | str, filename: str = "", *,
                              size=size, limit=MAX_RAW_BYTES)
     return import_bytes(p.read_bytes(), filename or p.name,
                         imports_root=imports_root, picks=picks,
-                        media_root=media_root, lang=lang)
+                        media_root=media_root, lang=lang,
+                        taken_titles=taken_titles)

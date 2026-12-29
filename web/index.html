@@ -44,6 +44,14 @@
         <button class="shelf-tool" id="ai-rechapter" type="button" data-i18n="shelf.aiRechapter">AI 重新分章</button>
       </div>
     </div>
+    <!-- 书架结构搜索：只搜分组 / 书名 / 章节名（正文搜索在右栏）。 -->
+    <div class="shelf-search" id="shelf-search-box">
+      <input class="shelf-search__input" id="shelf-search" type="search" autocomplete="off"
+        placeholder="搜索分组、书名、章节名…" data-i18n-placeholder="shelf.searchPlaceholder">
+      <button class="shelf-search__clear" id="shelf-search-clear" type="button" hidden
+        title="清空" data-i18n-title="shelf.searchClear">✕</button>
+    </div>
+    <div class="shelf-search__results" id="shelf-search-results" hidden></div>
     <!-- 辅导模式的学习计划。放在目录上面：它和目录一样是导航，
          而且必须常驻 —— 用户随时该看到自己学到第几步。 -->
     <div class="tutor-plan" id="tutor-plan" hidden></div>
@@ -162,6 +170,6 @@
      inlineHtml 会认为 KaTeX 不存在，公式就只剩纯文本。KaTeX 是本地
      文件，同步加载多几百毫秒，换所有界面公式稳定，值得。 -->
 <script src="/vendor/katex/katex.min.js"></script>
-<script type="module" src="/js/main.js?v=107"></script>
+<script type="module" src="/js/main.js?v=116"></script>
 </body>
 </html>

@@ -237,10 +237,11 @@ PROMPT = """下面是一场对话，按顺序列出了每一段。每段前面�
 - 只在话题真正切换处分章；同一话题内的连续问答不要拆开
 - 标题不超过 12 个字，概括这一章在说什么，别用"关于……"这种空话
 - 每章写一句导语，不超过 40 个字，说这一章解决了什么
+- 另外给整场对话起一个书名：不超过 20 个字，说清这场对话在讲什么，别用"关于……"这种空话{taken_line}
 - 只输出 JSON，不要任何解释
 
 格式：
-{{"chapters": [{{"start": <编号>, "title": "标题", "intro": "导语"}}]}}
+{{"title": "书名", "chapters": [{{"start": <编号>, "title": "标题", "intro": "导语"}}]}}
 
 段落：
 {lines}
@@ -264,11 +265,13 @@ Rules:
   phrasing such as "About ...".
 - Add a one-sentence intro per chapter, at most 120 characters, saying what the
   chapter resolves.
+- Also give the whole conversation a book title: at most 60 characters, saying
+  what the conversation is about; avoid empty phrasing such as "About ..."{taken_line}
 - Output JSON only, no explanation.
 - **Write titles and intros in English.**
 
 Format:
-{{"chapters": [{{"start": <index>, "title": "title", "intro": "intro"}}]}}
+{{"title": "book title", "chapters": [{{"start": <index>, "title": "title", "intro": "intro"}}]}}
 
 Passages:
 {lines}
@@ -276,38 +279,55 @@ Passages:
 
 
 def _prepare(session: SourceSession, units: list[dict],
-             lang: str = "zh") -> dict | None:
+             lang: str = "zh",
+             existing_titles: list[str] | None = None) -> dict | None:
     """免费地把提示词拼好 —— 预估和真正调用走同一份文本。
 
     这样预估里的字数、目标章数、段落数跟实际发出去的一模一样，
     不会出现「预估按 A 算、调用按 B 算」的两套数字。
+    ``existing_titles`` 是书架上**别的**书名：写进提示词让 AI 起名时
+    自动避开（最多列 200 个，控制提示词长度）。
     """
     lines, valid, total = _lines(session, units, lang)
     if len(valid) < MIN_CHAPTERS:
         return None
     target = target_chapters(total, len(valid))
     template = PROMPT_EN if lang == "en" else PROMPT
+    taken = [" ".join(str(x).split())[:60]
+             for x in (existing_titles or []) if str(x).strip()][:200]
+    if taken:
+        taken_line = (
+            ("; do not duplicate any of these existing book titles: "
+             + ", ".join(taken)) if lang == "en"
+            else ("；不要和这些已有书名重复：" + "、".join(taken)))
+    else:
+        taken_line = ""
     prompt = template.format(
         target=target, total=total, valid_count=len(valid),
         min_chapters=MIN_CHAPTERS, max_chapters=MAX_CHAPTERS, lines=lines,
+        taken_line=taken_line,
     )
     return {"prompt": prompt, "valid": valid, "total": total, "target": target}
 
 
-def prompt_chars(session: SourceSession, units: list[dict]) -> int:
+def prompt_chars(session: SourceSession, units: list[dict],
+                 lang: str = "zh",
+                 existing_titles: list[str] | None = None) -> int:
     """实际会发出去的提示词长度（字符）。"""
-    prep = _prepare(session, units)
+    prep = _prepare(session, units, lang, existing_titles)
     return len(prep["prompt"]) if prep else 0
 
 
 def estimate_usd(session: SourceSession, units: list[dict],
-                 root: Path | str = store.DEFAULT_LIBRARY) -> float:
+                 root: Path | str = store.DEFAULT_LIBRARY,
+                 lang: str = "zh",
+                 existing_titles: list[str] | None = None) -> float:
     """调用前预估这一场要花多少钱（美元）。
 
     认得出模型（DeepSeek）时按 token 用量和官方价目算；认不出时退回
     保守的旧启发式。**空闲时段只会更便宜**，所以这里按高峰价估。
     """
-    prep = _prepare(session, units)
+    prep = _prepare(session, units, lang, existing_titles)
     if prep is None:
         return 0.0
     usd = pricing.estimate_cost(
@@ -318,16 +338,18 @@ def estimate_usd(session: SourceSession, units: list[dict],
 
 
 def build(engine: Engine, session: SourceSession, units: list[dict],
-          lang: str = "zh") -> dict:
-    """让 AI 分章。返回 {chapters, cost, prompt_chars, target}。
+          lang: str = "zh",
+          existing_titles: list[str] | None = None) -> dict:
+    """让 AI 分章。返回 {chapters, title, cost, prompt_chars, target}。
 
+    ``title`` 是 AI 给整场对话起的书名（空串表示模型没给）。
     ``lang="en"`` 时提示词、章名和导语都用英文 —— 目录是读者直接看到的
     内容，不能因为界面是英文就冒出中文章名。
     """
-    prep = _prepare(session, units, lang)
+    prep = _prepare(session, units, lang, existing_titles)
     if prep is None:
-        return {"chapters": [], "cost": 0.0, "cost_known": True,
-                "prompt_chars": 0, "target": 0}
+        return {"chapters": [], "title": "", "cost": 0.0,
+                "cost_known": True, "prompt_chars": 0, "target": 0}
 
     prompt = prep["prompt"]
     valid = prep["valid"]
@@ -346,8 +368,10 @@ def build(engine: Engine, session: SourceSession, units: list[dict],
     data = extract_json(raw)
     if not isinstance(data, dict):
         # 模型可能直接吐了一个数组/字符串。保留已经产生的花费。
-        return {"chapters": [], "cost": cost, "cost_known": cost_known,
+        return {"chapters": [], "title": "", "cost": cost,
+                "cost_known": cost_known,
                 "prompt_chars": len(prompt), "target": prep["target"]}
+    book_title = " ".join(str(data.get("title") or "").split())[:60]
     got = data.get("chapters") or []
     if not isinstance(got, list):       # {"chapters": "..."} 这类形状也当空处理
         got = []
@@ -375,7 +399,8 @@ def build(engine: Engine, session: SourceSession, units: list[dict],
         })
 
     if not chapters:
-        return {"chapters": [], "cost": cost, "cost_known": cost_known,
+        return {"chapters": [], "title": book_title, "cost": cost,
+                "cost_known": cost_known,
                 "prompt_chars": len(prompt), "target": prep["target"]}
 
     chapters.sort(key=lambda c: c["start_index"])
@@ -396,7 +421,8 @@ def build(engine: Engine, session: SourceSession, units: list[dict],
         u = units[c["start_index"]]
         c["block_id"] = u["block_id"]
 
-    return {"chapters": chapters, "cost": cost, "cost_known": cost_known,
+    return {"chapters": chapters, "title": book_title, "cost": cost,
+            "cost_known": cost_known,
             "prompt_chars": len(prompt), "target": prep["target"]}
 
 
@@ -493,14 +519,16 @@ def cache_entry(session: SourceSession, units: list[dict],
 
 def rebuild(engine: Engine, session: SourceSession, units: list[dict],
             root: Path | str = store.DEFAULT_LIBRARY,
-            lang: str = "zh") -> dict:
+            lang: str = "zh",
+            existing_titles: list[str] | None = None) -> dict:
     """重新分章并写缓存 —— CLI 和 HTTP 的唯一入口。
 
     AI 调用刻意放在锁外（最长 180 秒，不能占着锁）。写回时在锁内
     **重新 load**：如果两个线程各拿一份旧缓存、各改一处再写回，
     后写的会抹掉先写的更新（2026-10-17 标注事故就是同一个模式）。
     """
-    result = build(engine, session, units, lang=lang)
+    result = build(engine, session, units, lang=lang,
+                   existing_titles=existing_titles)
 
     # 记一条真实用量样本：下一次预估就不用再猜「1 个字 ≈ 多少 token」。
     # 放在写缓存之前 —— 哪怕解析失败、章节没写成，这次钱也已经花了。

@@ -14,9 +14,9 @@
 import {
   captureQuote, resolve, normalizeAnchor, rawBlockId, anchorBlock,
 } from './anchor.js?v=44';
-import { openThread } from './thread.js?v=49';
-import { info } from './editmenu.js?v=48';
-import { inlineHtml } from './md.js?v=54';
+import { openThread } from './thread.js?v=50';
+import { info } from './editmenu.js?v=50';
+import { inlineHtml } from './md.js?v=55';
 import { t } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
 
@@ -503,16 +503,22 @@ function ensureBar() {
  *
  * 只收正文性质的块：芯片、细线、折叠的思考都不算上下文。
  */
-function contextAround(node, limit = 8000) {
+function chapterBounds(node) {
   const unit = (node.closest && node.closest('[data-block-id]')) || node;
   const kids = [...paperEl.children];
-  let i = kids.indexOf(unit);
-  if (i < 0) return '';
-
+  const i = kids.indexOf(unit);
+  if (i < 0) return null;
   let lo = i;
   while (lo > 0 && !kids[lo].classList.contains('chapter-start')) lo--;
   let hi = i;
   while (hi < kids.length - 1 && !kids[hi + 1].classList.contains('chapter-start')) hi++;
+  return { kids, lo, hi };
+}
+
+function contextAround(node, limit = 8000) {
+  const bounds = chapterBounds(node);
+  if (!bounds) return '';
+  const { kids, lo, hi } = bounds;
 
   const SKIP = new Set(['chip', 'folded', 'chapter-start', 'event']);
   const parts = [];
@@ -533,6 +539,29 @@ function contextAround(node, limit = 8000) {
   return parts.join('\n');
 }
 
+/** 当前这一章里的图片（按出现顺序去重）。「参考本章图片」开关打开时
+ *  随 /api/ai/ask 一起发给后端；后端只认 /media/ 与 /tutorial/ 本地图。 */
+function chapterImages(node) {
+  const bounds = chapterBounds(node);
+  if (!bounds) return [];
+  const { kids, lo, hi } = bounds;
+  const SKIP = new Set(['chip', 'folded', 'chapter-start', 'event']);
+  const out = [];
+  const seen = new Set();
+  for (let k = lo; k <= hi; k++) {
+    const e = kids[k];
+    if (e.tagName === 'DETAILS') continue;
+    if ([...e.classList].some((c) => SKIP.has(c))) continue;
+    for (const img of e.querySelectorAll('img')) {
+      const src = img.getAttribute('src') || '';
+      if (!/^\/(?:media|tutorial)\//.test(src) || seen.has(src)) continue;
+      seen.add(src);
+      out.push({ src, alt: img.getAttribute('alt') || '' });
+    }
+  }
+  return out;
+}
+
 /** 打开一条已有对话（**必须重新算上下文**，否则重开之后就只剩一句能看）。 */
 function openThreadFor(a) {
   const blockEl = elementOf(paperEl, a.anchor);
@@ -544,6 +573,7 @@ function openThreadFor(a) {
     quote,
     text: (blockEl && displaySlice(blockEl, a.offset, a.length)) || quote,
     context: contextAround(blockEl || paperEl),
+    images: chapterImages(blockEl || paperEl),
     messages: a.messages || [],
     onSave: (messages) => {
       if (!canEdit()) return;
@@ -575,6 +605,7 @@ function askAIOpen() {
     quote: loc.display,
     text: loc.display,
     context: contextAround(loc.el),
+    images: chapterImages(loc.el),
     onSave: (messages) => upsertThread(loc, messages),
   });
 }
@@ -683,6 +714,7 @@ function showMarkMenu(x, y, a) {
       text: displaySlice(el, a.offset, a.length)
             || ((el.textContent || '').slice(a.offset, a.offset + a.length)),
       context: contextAround(el),
+      images: chapterImages(el),
       onSave: (messages) => upsertThread(
         // book 沿用这条标注的归属 —— 它可能来自另一个源会话
         { anchor: a.anchor, start: a.offset, length: a.length, el, book: a.book },

@@ -339,8 +339,7 @@ class OpenAICompatEngine(Engine):
 
     # ── Engine 接口 ───────────────────────────────────────────────
 
-    def ask(self, prompt: str, *, timeout: float = 180) -> str:
-        payload = self._payload(prompt)
+    def _complete(self, payload: dict, timeout: float) -> str:
         with self._open(payload, timeout or self.timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
         try:
@@ -363,6 +362,13 @@ class OpenAICompatEngine(Engine):
         self._record(data.get("usage"))
         return text
 
+    def ask(self, prompt: str, *, timeout: float = 180) -> str:
+        return self._complete(self._payload(prompt), timeout)
+
+    def ask_messages(self, messages, *, timeout: float = 180) -> str:
+        """多轮 messages（可带 image_url 多模态片段）→ 一次回答。"""
+        return self._complete(self._payload(messages), timeout)
+
     def ask_with_cost(self, prompt: str, *, timeout: float = 180):
         """跟 ask 一样，但返回 ``(文本, 美元)``。
 
@@ -370,6 +376,11 @@ class OpenAICompatEngine(Engine):
         写进 :attr:`last_meta` —— 调用方应该看这个标志决定怎么显示。
         """
         text = self.ask(prompt, timeout=timeout)
+        usd = (self.last_meta or {}).get("usd")
+        return text, float(usd or 0.0)
+
+    def ask_messages_with_cost(self, messages, *, timeout: float = 180):
+        text = self.ask_messages(messages, timeout=timeout)
         usd = (self.last_meta or {}).get("usd")
         return text, float(usd or 0.0)
 

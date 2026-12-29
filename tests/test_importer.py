@@ -454,9 +454,17 @@ def test_ids() -> None:
     ids = [m["id"] for c in parsed["conversations"] for m in c["messages"]]
     check(len(ids) == len(set(ids)), "键碰撞的对话消息 id 不重复")
     check(importer.deduped_titles(parsed["conversations"]) ==
-          ["同名", "同名 (2)"],
+          ["同名", "同名（1）"],
           "重复书名按顺序加序号（不改 parse 结果）",
           str(importer.deduped_titles(parsed["conversations"])))
+    check(importer.deduped_titles(parsed["conversations"],
+                                  taken=["同名（1）"]) ==
+          ["同名", "同名（2）"],
+          "书架上已有同名时自动跳到下一个空号",
+          str(importer.deduped_titles(parsed["conversations"],
+                                      taken=["同名（1）"])))
+    check(importer.unique_title("同名", ["同名", "同名（1）"]) == "同名（2）",
+          "unique_title 跳过已占用的（1）")
 
 
 # ── 5. 文件容器 ─────────────────────────────────────────────────────

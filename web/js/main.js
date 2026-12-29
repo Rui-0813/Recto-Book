@@ -12,7 +12,7 @@
 import {
   renderReader, renderChapterStart, appendUnit, pointsForUnit,
 } from './reader.js?v=58';
-import { renderMarkdown, inlineHtml } from './md.js?v=54';
+import { renderMarkdown, inlineHtml } from './md.js?v=55';
 import { renderToc, markCurrent } from './toc.js?v=39';
 import { renderShelf, markCurrentBook, aiFilterOptions, activeAiFilter,
          filterRowVisible, setAiFilter, TRASH_FILTER } from './shelf.js?v=60';
@@ -21,22 +21,22 @@ import { booksSharingSession } from './sessionbooks.js?v=1';
 import { openCard, resetRail, openAnnotationCard, closeAnnotationCard } from './rail.js?v=56';
 import { collectBlocks, paginate, showPage } from './pager.js?v=42';
 import { installRailWidth } from './railwidth.js?v=39';
-import { showMenu, askText, confirmDelete, confirmAction, info } from './editmenu.js?v=48';
+import { showMenu, askText, confirmDelete, confirmAction, info } from './editmenu.js?v=50';
 import { openSettings } from './settings.js?v=16';
 import { rawBlockId } from './anchor.js?v=44';
 import {
   KINDS, install as installMarks, loadFor as loadMarks,
   all as allMarks, openThreadOf as openMarkThread,
   setReadOnly, refreshIndex,
-} from './marks.js?v=58';   // ?v= 换个 URL，绕开浏览器对旧模块的缓存
+} from './marks.js?v=59';   // ?v= 换个 URL，绕开浏览器对旧模块的缓存
 import { createLive } from './live.js?v=8';
 import { createTutorPlan } from './tutorplan.js?v=3';
-import { openImport } from './importer.js?v=4';
+import { openImport, openImportShare } from './importer.js?v=6';
 import { openBookmarkDialog } from './bookmark.js?v=1';
 import { installSearchScope } from './scope.js?v=2';
 import { foundUpdate, checkForUpdate, promptAndOpenUpdate } from './updatecheck.js?v=3';
 import { openAnnCatalog } from './annlist.js?v=10';
-import { prefillThread } from './thread.js?v=49';
+import { prefillThread } from './thread.js?v=50';
 import { t, lang, initI18n, applyStatic, fmtChars, fmtNumber } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
 
@@ -971,6 +971,7 @@ function showShelf(opts = {}) {
   document.body.classList.add('is-shelf');
   $('shelf-tools').hidden = false;
   $('read-tools').hidden = true;
+  resetShelfSearch();
 
   // 批注清单是**当前这本书**的东西。回到书架后书都没了，
   // 清单却还挂在目录下方 —— 清掉 DOM，也清掉数据，免得它跟着下一本书串味。
@@ -1609,6 +1610,229 @@ function editFailed(e) {
   });
 }
 
+// ── 书架结构搜索：分组 / 书名 / 章节名 ─────────────────────────────
+// 和右栏「搜索全书架」是两件事：这里只搜标题结构，不搜正文。
+let shelfSearchTimer = null;
+let shelfSearchSeq = 0;
+
+function restoreShelfList() {
+  const results = $('shelf-search-results');
+  if (results) {
+    results.hidden = true;
+    results.replaceChildren();
+  }
+  const toc = $('toc');
+  if (toc) toc.hidden = false;
+}
+
+function resetShelfSearch() {
+  shelfSearchSeq += 1;
+  clearTimeout(shelfSearchTimer);
+  const input = $('shelf-search');
+  if (input) input.value = '';
+  const clear = $('shelf-search-clear');
+  if (clear) clear.hidden = true;
+  restoreShelfList();
+}
+
+/** 把 text 里命中 terms 的片段包成 <mark>（大小写不敏感）。 */
+function appendMarked(el, text, terms) {
+  const source = String(text || '');
+  const lower = source.toLowerCase();
+  const ranges = [];
+  for (const raw of terms || []) {
+    const term = String(raw || '').toLowerCase();
+    if (!term) continue;
+    let from = 0;
+    while (from <= lower.length) {
+      const i = lower.indexOf(term, from);
+      if (i < 0) break;
+      ranges.push([i, i + term.length]);
+      from = i + Math.max(1, term.length);
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([r[0], r[1]]);
+  }
+  if (!merged.length) {
+    el.append(document.createTextNode(source));
+    return;
+  }
+  let pos = 0;
+  for (const [s, e] of merged) {
+    if (s > pos) el.append(document.createTextNode(source.slice(pos, s)));
+    const mark = document.createElement('mark');
+    mark.textContent = source.slice(s, e);
+    el.append(mark);
+    pos = e;
+  }
+  if (pos < source.length) el.append(document.createTextNode(source.slice(pos)));
+}
+
+/** 打开书并跳到第 chapterIndex 章（书架搜索结果点章节用）。 */
+async function openBookAt(bookId, chapterIndex) {
+  const ok = await openBook(bookId);
+  if (!ok || !payload) return;
+  const idx = (payload.chapters || []).findIndex(
+    (c) => Number(c.index) === Number(chapterIndex));
+  if (idx >= 0) jumpToChapter(idx);
+}
+
+/** 点分组搜索结果：回到正常书架、展开并把该分组滚到可见处。 */
+function revealShelfGroup(item) {
+  const input = $('shelf-search');
+  if (input) { input.value = ''; input.blur(); }
+  shelfSearchSeq += 1;
+  clearTimeout(shelfSearchTimer);
+  const clear = $('shelf-search-clear');
+  if (clear) clear.hidden = true;
+  restoreShelfList();
+  const heads = [...document.querySelectorAll('#toc .shelf__grouphead')];
+  const head = (item.id && heads.find((h) => h.dataset.group === item.id))
+    || heads.find((h) => h.dataset.title === item.title);
+  if (!head) return;
+  const sec = head.closest('.shelf__group');
+  if (sec && sec.classList.contains('is-collapsed')) head.click();
+  head.scrollIntoView({ block: 'start' });
+  head.classList.add('is-flash');
+  setTimeout(() => head.classList.remove('is-flash'), 1200);
+}
+
+function renderShelfSearchResults(data, q) {
+  const host = $('shelf-search-results');
+  host.replaceChildren();
+  const terms = (data.terms && data.terms.length) ? data.terms : [q.toLowerCase()];
+  if (!data.total) {
+    const p = document.createElement('p');
+    p.className = 'shelf-search__hint';
+    p.textContent = t('shelf.searchEmpty');
+    host.append(p);
+    return;
+  }
+  const section = (titleKey, rows, cls, build) => {
+    if (!rows.length) return;
+    const sec = document.createElement('div');
+    sec.className = 'shelf-search__section';
+    const h = document.createElement('button');
+    h.type = 'button';
+    h.className = 'shelf-search__heading';
+    let open = true;
+    const body = document.createElement('div');
+    body.className = 'shelf-search__body';
+    const label = () => {
+      h.textContent = `${open ? '▾' : '▸'} ${t(titleKey)}`;
+    };
+    h.setAttribute('aria-expanded', 'true');
+    h.addEventListener('click', () => {
+      open = !open;
+      body.hidden = !open;
+      h.setAttribute('aria-expanded', String(open));
+      label();
+    });
+    label();
+    for (const row of rows) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'shelf-search__item ' + cls;
+      build(btn, row);
+      body.append(btn);
+    }
+    sec.append(h, body);
+    host.append(sec);
+  };
+  section('shelf.searchTitleGroup', data.groups || [], 'is-group', (btn, g) => {
+    const name = document.createElement('span');
+    appendMarked(name, g.title, terms);
+    btn.append(name);
+    btn.addEventListener('click', () => revealShelfGroup(g));
+  });
+  section('shelf.searchTitleBook', data.books || [], 'is-book', (btn, b) => {
+    const name = document.createElement('span');
+    appendMarked(name, b.title, terms);
+    btn.append(name);
+    if (b.group_title) {
+      const sub = document.createElement('span');
+      sub.className = 'shelf-search__sub';
+      sub.textContent = b.group_title;
+      btn.append(sub);
+    }
+    btn.addEventListener('click', () => { void openBook(b.id); });
+  });
+  section('shelf.searchTitleChapter', data.chapters || [], 'is-chapter', (btn, c) => {
+    const name = document.createElement('span');
+    appendMarked(name, c.title, terms);
+    btn.append(name);
+    const sub = document.createElement('span');
+    sub.className = 'shelf-search__sub';
+    sub.textContent = t('shelf.searchChapterBook', { book: c.book_title });
+    btn.append(sub);
+    btn.addEventListener('click', () => { void openBookAt(c.book_id, c.index); });
+  });
+}
+
+async function runShelfSearch(q) {
+  const seq = ++shelfSearchSeq;
+  const clear = $('shelf-search-clear');
+  if (clear) clear.hidden = !q;
+  const results = $('shelf-search-results');
+  const toc = $('toc');
+  if (!q) {
+    restoreShelfList();
+    return;
+  }
+  results.hidden = false;
+  toc.hidden = true;
+  results.replaceChildren(Object.assign(document.createElement('p'), {
+    className: 'shelf-search__hint',
+    textContent: t('shelf.searching'),
+  }));
+  try {
+    const res = await fetch('/api/shelf/search?q=' + encodeURIComponent(q),
+      { cache: 'no-store' });
+    const data = await res.json();
+    if (seq !== shelfSearchSeq) return;
+    if (!document.body.classList.contains('is-shelf')) return;
+    renderShelfSearchResults(data || {}, q);
+  } catch (e) {
+    if (seq !== shelfSearchSeq) return;
+    results.replaceChildren(Object.assign(document.createElement('p'), {
+      className: 'shelf-search__hint',
+      textContent: t('shelf.searchFailed', { msg: e.message || String(e) }),
+    }));
+  }
+}
+
+$('shelf-search').addEventListener('input', (e) => {
+  clearTimeout(shelfSearchTimer);
+  const q = e.target.value.trim();
+  shelfSearchTimer = setTimeout(() => { void runShelfSearch(q); }, 170);
+});
+$('shelf-search').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.target.value = '';
+    shelfSearchSeq += 1;
+    clearTimeout(shelfSearchTimer);
+    const clear = $('shelf-search-clear');
+    if (clear) clear.hidden = true;
+    restoreShelfList();
+  }
+});
+$('shelf-search-clear').addEventListener('click', () => {
+  const input = $('shelf-search');
+  input.value = '';
+  input.focus();
+  shelfSearchSeq += 1;
+  clearTimeout(shelfSearchTimer);
+  const clear = $('shelf-search-clear');
+  if (clear) clear.hidden = true;
+  restoreShelfList();
+});
+
 // ── 阶段 5：AI 重新分章 ─────────────────────────────────────────────
 //
 // 为什么按钮只在阅读态出现：它改的是**源会话**的分章缓存，一场会话
@@ -1702,12 +1926,19 @@ async function aiRechapter() {
     t('main.rechapterAffects'),
   );
 
-  const ok = await confirmAction({
+  // 「未归置」里的书是现算的视图，改不了名 —— 那种书不显示勾选框。
+  const canRename = !payload.unplaced;
+  const choice = await confirmAction({
     title: t('main.rechapterTitle'),
     message: message.join('\n'),
     confirmLabel: t('main.rechapterStart'),
+    ...(canRename ? {
+      checkboxLabel: t('main.rechapterRename'),
+      checkboxChecked: true,
+    } : {}),
   });
-  if (!ok) return;
+  if (!choice) return;
+  const renameTitle = Boolean(choice && choice.checked);
 
   const bookId = currentBook;
   const anchorId = (() => {
@@ -1725,7 +1956,7 @@ async function aiRechapter() {
     const res = await fetch('/api/ai/rechapter', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ book_id: bookId }),
+      body: JSON.stringify({ book_id: bookId, rename_title: renameTitle }),
     });
     let data = {};
     try { data = await res.json(); } catch (_) { /* 统一报 HTTP 状态 */ }
@@ -1758,6 +1989,14 @@ async function aiRechapter() {
         ? t('main.rechapterCost', { usd: fmtUsd(cost), cny: fmtCny(costCny) })
         : t('main.rechapterCostUnknown'),
     ];
+    const rename = data.rename;
+    if (rename && rename.changed && rename.title) {
+      lines.push(t('main.rechapterRenamed', { title: rename.title }));
+    } else if (rename && rename.error) {
+      lines.push(t('main.rechapterRenameFailed', {
+        error: apiError(rename, 'err.rechapter.failed'),
+      }));
+    }
     for (const r of results) {
       if (r.error) {
         lines.push(t('main.rechapterError', {
@@ -2817,23 +3056,43 @@ $('page-next').addEventListener('click', () => goPage(+1));
 $('back-to-shelf').addEventListener('click', showShelf);
 $('ai-rechapter').addEventListener('click', () => aiRechapter().catch(editFailed));
 
-// 导入导出文件：原生文件选择器 → importer.js 上传 + 进度 + 结果确认。
-$('import-file-btn').addEventListener('click', () => $('import-file').click());
+// 导入：先选「文件 / ZIP」还是「ChatGPT 分享链接」。
+const importHooks = {
+  onImported: async () => {
+    await refreshLibrary();
+    // 正在读书时导入：只更新数据，不把读者踢回书架。
+    if (document.body.classList.contains('is-shelf')) {
+      showShelf({ refresh: false });
+    }
+  },
+  openBook: (id) => openBook(id),
+};
+
+async function importFromShareLink() {
+  const url = await askText({
+    title: t('import.shareTitle'),
+    message: t('import.shareMsg'),
+    placeholder: t('import.sharePlaceholder'),
+    confirmLabel: t('import.shareConfirm'),
+  });
+  if (!url) return;
+  await openImportShare(url, importHooks);
+}
+
+$('import-file-btn').addEventListener('click', (ev) => {
+  const r = ev.currentTarget.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { label: t('import.menuFile'), onClick: () => $('import-file').click() },
+    { label: t('import.menuShare'), onClick: () => void importFromShareLink() },
+  ]);
+});
+// 文件导入：原生文件选择器 → importer.js 上传 + 进度 + 结果确认。
 $('import-file').addEventListener('change', (ev) => {
   const input = ev.target;
   const file = input.files && input.files[0];
   input.value = '';                 // 允许再次选同一个文件（重复导入要能测）
   if (!file) return;
-  openImport(file, {
-    onImported: async () => {
-      await refreshLibrary();
-      // 正在读书时导入：只更新数据，不把读者踢回书架。
-      if (document.body.classList.contains('is-shelf')) {
-        showShelf({ refresh: false });
-      }
-    },
-    openBook: (id) => openBook(id),
-  });
+  openImport(file, importHooks);
 });
 
 // 书签导入：书签在**另一个标签页**里写库，当前页收不到通知。
@@ -2995,17 +3254,31 @@ function createSearchView(host) {
     textContent: t('main.searching'),
   });
   const list = document.createElement('div');
-  wrap.append(summary, list);
+  const fuzzyBox = document.createElement('div');
+  fuzzyBox.className = 'srch__fuzzy';
+  fuzzyBox.hidden = true;
+  const fuzzyHead = document.createElement('button');
+  fuzzyHead.type = 'button';
+  fuzzyHead.className = 'srch__fuzzy-head';
+  const fuzzyList = document.createElement('div');
+  fuzzyList.className = 'srch__fuzzy-list';
+  fuzzyList.hidden = true;          // 拆词命中默认折叠在精确命中后面
+  fuzzyBox.append(fuzzyHead, fuzzyList);
+  wrap.append(summary, list, fuzzyBox);
   host.replaceChildren(wrap);
 
   const view = {
-    wrap, summary, list,
+    wrap, summary, list, fuzzyBox, fuzzyHead, fuzzyList,
     groups: new Map(),
+    fuzzyGroups: new Map(),
     seen: new Set(),          // 去重只用于"共 N 处"：同一命中可能属于两本书
+    fuzzySeen: new Set(),
     n: 0,
-    group(info) {
+    fuzzyN: 0,
+    fuzzyOpen: false,
+    groupIn(map, container, info) {
       const id = info.book_id || '';
-      let g = view.groups.get(id);
+      let g = map.get(id);
       if (g) return g;
 
       const sec = document.createElement('div');
@@ -3025,39 +3298,73 @@ function createSearchView(host) {
         head.textContent = headLabel(g);
       });
       sec.append(head, body);
-      list.append(sec);
-      view.groups.set(id, g);
+      container.append(sec);
+      map.set(id, g);
       head.textContent = headLabel(g);
       return g;
     },
+    summaryText() {
+      if (!view.n && !view.fuzzyN) return t('main.searchNone');
+      if (view.fuzzyN) {
+        return t('main.searchSummaryFuzzy', {
+          n: view.n + view.fuzzyN, m: view.fuzzyN,
+        });
+      }
+      return t('main.searchSummary', { n: view.n });
+    },
+    fuzzyLabel() {
+      return t('main.searchFuzzyHeader', {
+        arrow: view.fuzzyOpen ? '▾' : '▸', n: view.fuzzyN,
+      });
+    },
     add(info, hit) {
       const key = `${hit.block_id || ''}|${hit.offset || 0}`;
-      if (!view.seen.has(key)) { view.seen.add(key); view.n += 1; }
-      const g = view.group(info);
-      g.body.append(searchHitRow(g.info, hit));
-      g.n += 1;
-      g.head.textContent = headLabel(g);
-      view.summary.textContent = t('main.searchSummary', { n: view.n });
+      if (hit.fallback) {
+        if (!view.fuzzySeen.has(key)) {
+          view.fuzzySeen.add(key);
+          view.fuzzyN += 1;
+        }
+        const g = view.groupIn(view.fuzzyGroups, view.fuzzyList, info);
+        g.body.append(searchHitRow(g.info, hit));
+        g.n += 1;
+        g.head.textContent = headLabel(g);
+        view.fuzzyBox.hidden = false;
+        view.fuzzyHead.textContent = view.fuzzyLabel();
+      } else {
+        if (!view.seen.has(key)) { view.seen.add(key); view.n += 1; }
+        const g = view.groupIn(view.groups, list, info);
+        g.body.append(searchHitRow(g.info, hit));
+        g.n += 1;
+        g.head.textContent = headLabel(g);
+      }
+      view.summary.textContent = view.summaryText();
     },
     done(data) {
-      view.summary.textContent = data.total
-        ? t('main.searchSummary', { n: data.total })
-        : t('main.searchNone');
       // 最终顺序以服务端为准（命中多的书在前），和一次性接口一致。
       const order = new Map((data.groups || []).map((g, i) => [g.book_id, i]));
       const rank = (el) => (order.has(el.dataset.book)
         ? order.get(el.dataset.book) : 1e9);
-      view.list.replaceChildren(
-        ...[...view.list.children].sort((a, b) => rank(a) - rank(b)));
-      for (const g of view.groups.values()) {
-        const hit = (data.groups || []).find((x) => x.book_id === g.info.book_id);
-        if (hit) { g.n = hit.n; g.head.textContent = headLabel(g); }
+      const sortInto = (container) => {
+        container.replaceChildren(
+          ...[...container.children].sort((a, b) => rank(a) - rank(b)));
+      };
+      sortInto(view.list);
+      sortInto(view.fuzzyList);
+      if (view.fuzzyN) {
+        view.fuzzyBox.hidden = false;
+        view.fuzzyHead.textContent = view.fuzzyLabel();
       }
+      view.summary.textContent = view.summaryText();
     },
     fail(msg) {
       view.summary.textContent = t('main.searchFailed', { msg });
     },
   };
+  fuzzyHead.addEventListener('click', () => {
+    view.fuzzyOpen = !view.fuzzyOpen;
+    fuzzyList.hidden = !view.fuzzyOpen;
+    fuzzyHead.textContent = view.fuzzyLabel();
+  });
   return view;
 }
 
@@ -3106,7 +3413,7 @@ function searchHitRow(info, hit) {
   side.className = 'srch__side';
   side.textContent = t('main.compare');
   side.title = t('main.compareTitle');
-  side.addEventListener('click', () => showCompare(info, hit));
+  side.addEventListener('click', () => { void showCompare(info, hit); });
 
   row.append(b, side);
   return row;
@@ -3151,64 +3458,15 @@ async function streamSearch(q, seq, view, signal) {
 
 /** 一次性结果的渲染（流接口不可用时的退路）。 */
 function renderSearchResults(host, data) {
-  host.replaceChildren();
-
+  const view = createSearchView(host);
   if (!data.total) {
-    host.append(Object.assign(document.createElement('div'),
-      { className: 'annlist__warn', textContent: t('main.searchNone') }));
+    view.summary.textContent = t('main.searchNone');
     return;
   }
-
-  // 一整块结果留个引用：点「对照」时把它换下去，返回时再装回来。
-  const wrap = document.createElement('div');
-  searchView = wrap;
-
-  wrap.append(Object.assign(document.createElement('div'), {
-    className: 'annlist__warn',
-    textContent: t('main.searchSummary', { n: data.total }),
-  }));
-
-  // 后端已经按**书**分好组。同一段内容若同时属于两本书，会在两边各出现
-  // 一次 —— 它确实在两边都看得见，和标注的语义一致。
-  const hasMine = data.groups.some((g) => g.book_id === currentBook);
-  let first = true;
-  for (const g of data.groups) {
-    const open = g.book_id === currentBook || (!hasMine && first);
-    first = false;
-
-    const sec = document.createElement('div');
-    sec.className = 'srch__group';
-    sec.dataset.book = g.book_id || '';
-
-    const head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'srch__book';
-    const label = () => t('main.searchBookHeader', {
-      arrow: open ? '▾' : '▸',
-      title: g.book_title || t('main.untitled'),
-      unplaced: g.unplaced ? t('main.unplacedSuffix') : '',
-      n: g.hits.length,
-    });
-    head.textContent = label();
-
-    const body = document.createElement('div');
-    body.hidden = !open;
-    head.addEventListener('click', () => {
-      const now = body.hidden;
-      body.hidden = !now;
-      head.textContent = t('main.searchBookHeader', {
-        arrow: now ? '▾' : '▸',
-        title: g.book_title || t('main.untitled'),
-        unplaced: g.unplaced ? t('main.unplacedSuffix') : '',
-        n: g.hits.length,
-      });
-    });
-
-    for (const hit of g.hits) body.append(searchHitRow(g, hit));
-    sec.append(head, body);
-    wrap.append(sec);
+  for (const g of data.groups || []) {
+    for (const hit of g.hits || []) view.add(g, hit);
   }
-  host.append(wrap);
+  view.done(data);
 }
 
 // ── 搜索结果的两种出口 ───────────────────────────────────────────────
@@ -3317,16 +3575,121 @@ function restoreSearchRail() {
   if (host.firstElementChild !== searchView) host.replaceChildren(searchView);
 }
 
-/** 搜索结果 → 在页边栏对照着看，**不离开当前阅读位置**。 */
-function showCompare(group, hit) {
+// ── 对照阅读（命中摘录 → 按需展开整章上下文）───────────────────────
+// 同一本书连续点「对照」不重复拉 /api/book。
+let compareBook = null;      // { id, payload }
+let compareSeq = 0;
+let compareState = null;
+
+function clearCompareHighlight() {
+  try {
+    if (window.CSS && CSS.highlights) CSS.highlights.delete('srch-compare');
+  } catch { /* 老浏览器没有这个 API，忽略 */ }
+}
+
+/** 对照里要高亮的关键词：精确命中用搜索词本身；拆词命中用命中的词条。 */
+function compareTerms(hit) {
+  if (hit && hit.fallback && Array.isArray(hit.terms_matched)
+      && hit.terms_matched.length) {
+    return [...new Set(hit.terms_matched.map((x) => String(x)).filter(Boolean))];
+  }
+  const q = (searchQuery || '').trim();
+  if (q) return [q];
+  return hit && hit.match ? [hit.match] : [];
+}
+
+/** 在一个容器里把 terms 的所有出现位置都高亮（CSS Highlight API，不改 DOM）。 */
+function highlightCompareTerms(root, terms) {
+  clearCompareHighlight();
+  if (!window.Highlight || !window.CSS || !CSS.highlights) return;
+  const wanted = (terms || []).map((x) => String(x || '').toLowerCase())
+    .filter(Boolean);
+  if (!wanted.length) return;
+  const ranges = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = walker.nextNode())) {
+    const value = n.nodeValue || '';
+    if (!value) continue;
+    const parent = n.parentElement;
+    if (parent && parent.closest('.katex-mathml')) continue;
+    const lower = value.toLowerCase();
+    const spans = [];
+    for (const term of wanted) {
+      let from = 0;
+      while (from <= lower.length) {
+        const at = lower.indexOf(term, from);
+        if (at < 0) break;
+        spans.push([at, at + term.length]);
+        from = at + Math.max(1, term.length);
+      }
+    }
+    spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const merged = [];
+    for (const r of spans) {
+      const last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push([r[0], r[1]]);
+    }
+    for (const [s, e] of merged) {
+      const range = document.createRange();
+      range.setStart(n, s);
+      range.setEnd(n, e);
+      ranges.push(range);
+    }
+  }
+  if (ranges.length) {
+    CSS.highlights.set('srch-compare', new Highlight(...ranges));
+  }
+}
+
+async function loadCompareBook(bookId) {
+  if (compareBook && compareBook.id === bookId) return compareBook.payload;
+  const res = await fetch('/api/book/' + encodeURIComponent(bookId));
+  const data = await res.json();
+  if (!res.ok || (data && data.error)) {
+    throw new Error(data && data.error ? apiError(data) : ('HTTP ' + res.status));
+  }
+  compareBook = { id: bookId, payload: data };
+  return data;
+}
+
+/** 定位图标：一个圆圈加十字（准星），无文字。 */
+function crosshairIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  };
+  add('circle', { cx: '8', cy: '8', r: '4.2' });
+  add('path', { d: 'M8 1.2v2.6M8 12.2v2.6M1.2 8h2.6M12.2 8h2.6' });
+  return svg;
+}
+
+/** 搜索结果 → 在页边栏对照着看，**不离开当前阅读位置**。
+ *
+ *  初始只显示命中那一句（高亮所有关键词）；点「显示上下文」才拉整章、
+ *  以可滚动形式排在页边栏并滚到命中处；「定位」把命中块持续标出。
+ *  按钮都在标题栏里，正文只在标题栏下面滚动。 */
+async function showCompare(group, hit) {
   const host = $('rail-body');
+  const seq = ++compareSeq;
   clearMatchHighlight();
+  clearCompareHighlight();
 
   const card = document.createElement('div');
   card.className = 'card srch__compare';
 
   const head = document.createElement('div');
-  head.className = 'card__head';
+  head.className = 'card__head srch__compare-head';
   const title = document.createElement('span');
   title.className = 'card__title';
   title.textContent = t('main.compareHeader', {
@@ -3335,35 +3698,161 @@ function showCompare(group, hit) {
     chapter: hit.chapter_title ? ` · ${hit.chapter_title}` : '',
   });
 
+  const tools = document.createElement('div');
+  tools.className = 'srch__compare-tools';
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'btn srch__compare-btn';
+  const lockBtn = document.createElement('button');
+  lockBtn.type = 'button';
+  lockBtn.className = 'btn srch__iconbtn srch__lock';
+  lockBtn.replaceChildren(crosshairIcon());
+  const jump = document.createElement('button');
+  jump.type = 'button';
+  jump.className = 'btn srch__compare-btn';
+  jump.textContent = t('main.jumpToHit');
+  jump.addEventListener('click', () => locateHit(group.book_id, hit));
+
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'srch__back';
   back.textContent = t('main.backToResults');
-  back.addEventListener('click', () => { clearMatchHighlight(); restoreSearchRail(); });
-  head.append(title, back);
+  back.addEventListener('click', () => {
+    compareSeq += 1;
+    compareState = null;
+    clearMatchHighlight();
+    clearCompareHighlight();
+    restoreSearchRail();
+  });
+  tools.append(toggleBtn, lockBtn, jump, back);
+  head.append(title, tools);
 
   const body = document.createElement('div');
   body.className = 'card__body';
 
-  const md = document.createElement('div');
-  md.className = 'md srch__ctx';
-  md.append(renderMarkdown(hit.excerpt
-    || (hit.before || '') + (hit.match || '') + (hit.after || '')));
-  body.append(md);
-
-  const actions = document.createElement('div');
-  actions.className = 'srch__actions';
-  const jump = document.createElement('button');
-  jump.type = 'button';
-  jump.className = 'btn';
-  jump.textContent = t('main.jumpToHit');
-  jump.addEventListener('click', () => locateHit(group.book_id, hit));
-  actions.append(jump);
-  body.append(actions);
+  const content = document.createElement('div');
+  content.className = 'srch__chapter-scroll';
+  body.append(content);
 
   card.append(head, body);
   host.replaceChildren(card);
-  highlightMatch(md, hit.match);
+
+  const state = {
+    group, hit, card, content, toggleBtn, lockBtn,
+    terms: compareTerms(hit),
+    payload: null,
+    expanded: false,
+    target: null,
+    slice: null,
+  };
+  compareState = state;
+
+  const updateButtons = () => {
+    toggleBtn.textContent = state.expanded
+      ? t('main.hideContext') : t('main.showContext');
+    lockBtn.title = t('main.lockHitTitle');
+    lockBtn.setAttribute('aria-label', t('main.lockHit'));
+  };
+
+  const renderExcerpt = () => {
+    content.replaceChildren();
+    state.target = null;
+    const md = document.createElement('div');
+    md.className = 'md srch__ctx';
+    md.append(renderMarkdown(hit.excerpt
+      || (hit.before || '') + (hit.match || '') + (hit.after || '')));
+    content.append(md);
+    highlightCompareTerms(content, state.terms);
+  };
+
+  const renderChapter = () => {
+    const data = state.payload;
+    const chapters = data.chapters || [];
+    const ci = chapters.findIndex(
+      (c) => Number(c.index) === Number(hit.chapter));
+    const start = ci >= 0 ? Number(chapters[ci].start_index || 0) : 0;
+    const end = (ci >= 0 && chapters[ci + 1])
+      ? Number(chapters[ci + 1].start_index)
+      : (data.units || []).length;
+    const slice = (data.units || []).slice(start, end);
+    if (!slice.length) { renderExcerpt(); return false; }
+    content.replaceChildren();
+    state.slice = slice;
+    slice.forEach((u, j) => {
+      appendUnit(content, u, start + j, { onCard: () => {} });
+    });
+    const raw = rawBlockId(hit.block_id || '');
+    const u = slice.find((x) => rawBlockId(x.block_id || '') === raw);
+    state.target = u ? blockAtOffset(u, hit.offset || 0) : null;
+    highlightCompareTerms(content, state.terms);
+    return true;
+  };
+
+  const scrollToTarget = () => {
+    if (!state.target || !state.target.isConnected) return;
+    requestAnimationFrame(() => {
+      if (!state.target || !state.target.isConnected) return;
+      state.target.scrollIntoView({ block: 'center' });
+    });
+  };
+
+  const toggleContext = async () => {
+    if (seq !== compareSeq || !card.isConnected) return;
+    if (state.expanded) {
+      state.expanded = false;
+      renderExcerpt();
+      updateButtons();
+      return;
+    }
+    state.expanded = true;
+    updateButtons();
+    if (!state.payload) {
+      content.replaceChildren();
+      const loading = document.createElement('div');
+      loading.className = 'annlist__warn';
+      loading.textContent = t('main.compareLoading');
+      content.append(loading);
+      try {
+        state.payload = await loadCompareBook(group.book_id);
+      } catch (e) {
+        state.expanded = false;
+        if (seq === compareSeq && card.isConnected) {
+          renderExcerpt();
+          updateButtons();
+          info({
+            title: t('main.compareFailedTitle'),
+            message: t('main.compareFailedMsg'),
+          });
+        }
+        return;
+      }
+      if (seq !== compareSeq || !card.isConnected) return;
+    }
+    if (!renderChapter()) {
+      state.expanded = false;
+      updateButtons();
+      return;
+    }
+    updateButtons();
+    scrollToTarget();
+  };
+
+  // 「锁定位置」= 定位到关键词出现的位置（不是禁止滚动）：
+  // 上下文还没展开就先展开，然后滚到命中块并闪一下；之后仍可自由滚动。
+  const locateKeyword = async () => {
+    if (seq !== compareSeq || !card.isConnected) return;
+    if (!state.expanded) await toggleContext();
+    if (seq !== compareSeq || !card.isConnected) return;
+    scrollToTarget();
+    if (state.target && state.target.isConnected) flashTarget(state.target);
+  };
+
+  toggleBtn.addEventListener('click', () => { void toggleContext(); });
+  lockBtn.addEventListener('click', () => { void locateKeyword(); });
+
+  renderExcerpt();
+  updateButtons();
 }
 
 // 「思考」块是折叠的，只占一行；一展开可能几百行 —— 那一页立刻被撑爆，
@@ -3856,6 +4345,24 @@ document.addEventListener('acb:fill-image', (e) => {
   // 只有真的能补图（导入书）时才吃掉事件：genui.js 用 cancelable 的
   // 同一个事件判断要不要接管右键，别的书仍然弹浏览器自己的菜单。
   if (e && e.detail && requestFillImage(e.detail)) e.preventDefault();
+});
+
+// GenUI 里的图片（AsyncImage / 搜图插图）：点一下进页边栏看原图，
+// 和正文普通图片（reader.js 的 figure）同一个分工。
+document.addEventListener('acb:open-image-card', (e) => {
+  const d = e && e.detail;
+  if (!d || !d.src) return;
+  const blockId = String(d.blockId || '');
+  const occ = (d.occurrence === '' || d.occurrence == null)
+    ? '' : String(d.occurrence);
+  const key = blockId
+    ? `${blockId}:w${occ !== '' ? occ : ':' + String(d.src)}`
+    : '';
+  openCard({
+    block_id: key, kind: 'image', card: 'image',
+    image_url: String(d.src),
+    tool: '', input: {}, result: '', result_data: null, images: [],
+  }, d.el || null);
 });
 
 /** 书架上的「＋ 新对话」：铺一张空白页，等第一句话。

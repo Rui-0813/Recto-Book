@@ -133,6 +133,8 @@ function dialog({
   copyDoneLabel = '',
   copyFailedLabel = '',
   extraClass = '',
+  checkboxLabel = null,
+  checkboxChecked = true,
 }) {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
@@ -153,6 +155,19 @@ function dialog({
       p.className = 'dlg__msg';
       p.textContent = message;
       box.append(p);
+    }
+
+    let checkbox = null;
+    if (checkboxLabel) {
+      const row = document.createElement('label');
+      row.className = 'dlg__check';
+      checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = Boolean(checkboxChecked);
+      const span = document.createElement('span');
+      span.textContent = checkboxLabel;
+      row.append(checkbox, span);
+      box.append(row);
     }
 
     let input = null;
@@ -188,6 +203,9 @@ function dialog({
           return;
         }
         done(v);
+      } else if (checkbox) {
+        // 带勾选框时返回 {ok: true, checked}（取消仍然是 false）。
+        done({ ok: true, checked: checkbox.checked });
       } else {
         done(true);
       }
@@ -300,12 +318,16 @@ export function confirmDelete({ title, message, confirmLabel = null }) {
  */
 export function confirmAction({
   title, message = '', confirmLabel = null,
+  cancelLabel = null,
   extraLabel = null, extraValue = 'extra',
+  checkboxLabel = null, checkboxChecked = true,
 }) {
   return dialog({
     title, message,
     confirmLabel: confirmLabel || t('common.ok'),
+    ...(cancelLabel ? { cancelLabel } : {}),
     extraLabel, extraValue,
+    checkboxLabel, checkboxChecked,
   });
 }
 

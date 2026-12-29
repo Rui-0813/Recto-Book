@@ -14,7 +14,7 @@
 
 import { t, fmtChars, lang } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
-import { confirmAction, info } from './editmenu.js?v=48';
+import { confirmAction, info } from './editmenu.js?v=50';
 
 //: 与后端 book/importer.py 的 MAX_RAW_BYTES 保持一致。
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -410,6 +410,11 @@ export async function openImport(file, hooks = {}) {
   }
   ui.close();
 
+  return finishImport(result, hooks);
+}
+
+/** 导入写盘之后的统一收尾：刷书架 + 结果弹窗 + 打开书。 */
+async function finishImport(result, hooks = {}) {
   // 先把书架刷出来 —— 即使用户不打开，书也应该已经在那儿了。
   if (typeof hooks.onImported === 'function') {
     await hooks.onImported(result);
@@ -477,4 +482,130 @@ export async function openImport(file, hooks = {}) {
     hooks.openBook(one ? one.book_id : result.book_id);
   }
   return result;
+}
+
+/** 分享导入的 JSON POST；错误形状与 upload() 对齐（{payload, status}）。 */
+async function postShare(url, payload, signal) {
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw Object.assign(new Error('aborted'), { aborted: true });
+    }
+    throw { payload: null, status: 0 };
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (e) {
+    data = null;
+  }
+  if (res.ok && data && data.ok) return data;
+  throw { payload: data, status: res.status };
+}
+
+async function shareFailed(err) {
+  const data = err && err.payload;
+  await info({
+    title: t('import.failedTitle'),
+    message: data
+      ? apiError(data, 'err.import.share_failed')
+      : t('err.import.share_network'),
+  });
+  return false;
+}
+
+function fmtDuration(sec) {
+  const s = Math.max(1, Math.round(Number(sec) || 1));
+  if (s < 60) return t('import.estSeconds', { n: s });
+  return t('import.estMinutes', { n: Math.max(1, Math.round(s / 60)) });
+}
+
+/**
+ * 从 ChatGPT 公开分享链接导入。流程与 openImport 一致：
+ * 抓页面拿预览（不落盘）→ 用户确认 → 抓取并写入 → 结果弹窗。
+ * 链接是唯一的输入，不需要文件对象。
+ */
+export async function openImportShare(rawUrl, hooks = {}) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return null;
+
+  let preview;
+  let ui = makeOverlay(url);
+  ui.setStatus(t('import.shareFetching'));
+  const ctrl = new AbortController();
+  ui.setAbort(() => ctrl.abort());
+  try {
+    preview = await postShare('/api/import/share/preview', { url }, ctrl.signal);
+  } catch (err) {
+    ui.close();
+    if (err && err.aborted) return null;
+    await shareFailed(err);
+    return null;
+  }
+  ui.close();
+
+  const choice = await importPreview(preview);
+  if (!choice) return null;
+
+  const payload = { url };
+  const total = (preview.conversations || []).length;
+  if (choice.picks && choice.picks.length !== total) {
+    payload.picks = choice.picks;
+  }
+
+  let result;
+  ui = makeOverlay(url);
+  ui.setStatus(t('import.shareImporting'));
+  const ctrl2 = new AbortController();
+  ui.setAbort(() => ctrl2.abort());
+  try {
+    result = await postShare('/api/import/share', payload, ctrl2.signal);
+  } catch (err) {
+    ui.close();
+    if (err && err.aborted) return null;
+    await shareFailed(err);
+    return null;
+  }
+  ui.close();
+
+  // 首次只下载前 40 张图；剩下的问一句要不要继续（不设时间上限）。
+  const initial = result;
+  if (result && Number(result.images_remaining) > 0 && !payload.all_images) {
+    const remaining = Number(result.images_remaining) || 0;
+    const more = await confirmAction({
+      title: t('import.moreImagesTitle'),
+      message: t('import.moreImagesMsg', {
+        n: remaining,
+        time: fmtDuration(result.image_estimate_seconds),
+      }),
+      confirmLabel: t('import.moreImagesContinue'),
+      cancelLabel: t('import.moreImagesLater'),
+    });
+    if (more) {
+      const busy = makeOverlay(url);
+      busy.setStatus(t('import.moreImagesBusy'));
+      const ctrl3 = new AbortController();
+      busy.setAbort(() => ctrl3.abort());
+      try {
+        result = await postShare('/api/import/share', {
+          url,
+          all_images: true,
+          session_id: result.session_id || '',
+        }, ctrl3.signal);
+      } catch (err) {
+        busy.close();
+        if (!(err && err.aborted)) await shareFailed(err);
+        return finishImport(initial, hooks);
+      }
+      busy.close();
+    }
+  }
+  return finishImport(result, hooks);
 }

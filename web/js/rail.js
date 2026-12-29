@@ -11,7 +11,7 @@
  * 三个开源同类工具都只用了压平文本，所以它们只能红绿并排两坨 —— 这里是个空档。
  */
 
-import { renderMarkdown, inlineHtml } from './md.js?v=54';
+import { renderMarkdown, inlineHtml } from './md.js?v=55';
 import { openZoom } from './zoom.js?v=3';
 import { t } from './i18n.js?v=5';
 

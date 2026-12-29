@@ -10,7 +10,7 @@
 
 import { t } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
-import { renderMarkdown, inlineHtml } from './md.js?v=54';
+import { renderMarkdown, inlineHtml } from './md.js?v=55';
 
 let root = null;
 let ctx = null;
@@ -21,6 +21,15 @@ const $ = (sel) => root.querySelector(sel);
 const CNY_PER_USD = 7.2;
 const fmtUsd = (v) => (v < 0.1 ? `$${v.toFixed(3)}` : `$${v.toFixed(2)}`);
 const fmtCny = (v) => (v < 1 ? `¥${v.toFixed(2)}` : `¥${v.toFixed(1)}`);
+
+//: 「参考本章图片」开关：记住上次选择，默认关（不额外花图片 token）。
+const REF_IMG_KEY = 'acb.askRefImages';
+function readRefImages() {
+  try { return localStorage.getItem(REF_IMG_KEY) === '1'; } catch (e) { return false; }
+}
+function saveRefImages(on) {
+  try { localStorage.setItem(REF_IMG_KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+}
 
 function ensure() {
   if (root) return root;
@@ -37,7 +46,13 @@ function ensure() {
     <div class="drawer__compose">
       <textarea class="drawer__input" rows="2"
         placeholder="${t('thread.placeholder')}"></textarea>
-      <button class="drawer__send" type="button">${t('thread.send')}</button>
+      <div class="drawer__side">
+        <label class="drawer__imgtoggle" title="${t('thread.refImagesHint')}">
+          <input class="drawer__imgcheck" type="checkbox">
+          <span>${t('thread.refImages')}</span>
+        </label>
+        <button class="drawer__send" type="button">${t('thread.send')}</button>
+      </div>
     </div>`;
   document.body.append(root);
 
@@ -49,6 +64,9 @@ function ensure() {
     if (e.key === 'Escape') close();
   });
   $('.drawer__send').addEventListener('click', send);
+  const check = $('.drawer__imgcheck');
+  check.checked = readRefImages();
+  check.addEventListener('change', () => saveRefImages(check.checked));
 
   // 点抽屉外面也关掉
   document.addEventListener('mousedown', (e) => {
@@ -187,6 +205,12 @@ async function send() {
     : q;
 
   try {
+    const refImages = !!$('.drawer__imgcheck').checked;
+    const imgs = refImages && Array.isArray(ctx.images)
+      ? ctx.images
+        .map((x) => (typeof x === 'string' ? x : x && x.src))
+        .filter(Boolean)
+      : [];
     const res = await fetch('/api/ai/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -195,6 +219,7 @@ async function send() {
         context: ctx.context || '',
         messages: ctx.messages.slice(0, -1),   // 历史里不含刚问的这句
         question,
+        images: imgs,
       }),
     });
     const data = await res.json();
@@ -224,12 +249,13 @@ async function send() {
 /**
  * 打开抽屉。
  * @param {{anchor:string, offset:number, length:number, quote:string, text:string,
- *          messages?:Array, onSave?:(messages:Array)=>void}} next
+ *          images?:Array, messages?:Array, onSave?:(messages:Array)=>void}} next
  */
 export function openThread(next) {
   const el = ensure();
   ctx = {
     ...next,
+    images: Array.isArray(next.images) ? next.images : [],
     messages: next.messages ? next.messages.map((m) => ({ ...m })) : [],
     busy: false,
     replyTo: null,
@@ -257,7 +283,7 @@ export function prefillThread(text) {
   if (el.hidden) {
     ctx = {
       anchor: '', offset: 0, length: 0, quote: '', text: prompt,
-      context: '', messages: [], busy: false, replyTo: null,
+      context: '', images: [], messages: [], busy: false, replyTo: null,
     };
     $('.drawer__quote').textContent = '';
     renderThread();

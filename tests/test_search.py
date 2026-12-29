@@ -221,14 +221,96 @@ def main() -> int:
                 with urllib.request.urlopen(url3, timeout=10) as res:
                     none_json = json.loads(res.read().decode("utf-8"))
                 check(none_json.get("total") == 0, "scope=none 一次性接口 → 0")
+
+                # 书架结构搜索接口：分组 / 书名 / 章节名
+                any_book = next((b for g in stree.get("groups", [])
+                                 for b in g.get("books", [])), None)
+                btitle = (any_book or {}).get("title") or ""
+                with urllib.request.urlopen(
+                        base + "/api/shelf/search?q="
+                        + urllib.parse.quote(btitle), timeout=10) as res:
+                    sres = json.loads(res.read().decode("utf-8"))
+                check(any(x.get("id") == any_book.get("id")
+                          for x in sres.get("books", [])),
+                      "/api/shelf/search 能搜到书名", str(sres)[:120])
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+            print("\n── 6. 搜索拆词兜底（始终跟在精确命中后）───────────")
+            sid2 = live.create_session()
+            live.append_message(sid2, "human", "问内燃机")
+            live.append_message(
+                sid2, "assistant",
+                "内燃机的工作原理包含进气、压缩、做功、排气四个冲程，并配有图片说明。")
+            sid3 = live.create_session()
+            live.append_message(sid3, "human", "另一个问题")
+            live.append_message(sid3, "assistant", "内燃机 原理（带空格的原句）")
+            api._cache.clear()
+            api._library_cache = None
+            api._search_scope_cache = None
+            api._shelf_title_tree_cache = None
+
+            exact = api.search("内燃机的工作原理")
+            check(exact["total"] > 0, "整句能搜到时精确命中", str(exact["total"]))
+            events = list(api.search_events("内燃机 原理"))
+            hits = [e for e in events if e[0] == "hit"]
+            flags = [bool(e[2].get("fallback")) for e in hits]
+            check(any(not f for f in flags) and any(flags),
+                  "精确命中 + 拆词命中同时返回", str(flags))
+            check(flags == sorted(flags),
+                  "拆词命中排在精确命中之后", str(flags))
+            fb = [e[2] for e in hits if e[2].get("fallback")]
+            check(bool(fb) and bool(fb[0].get("terms_matched")),
+                  "拆词命中带 matched terms 信息",
+                  str(fb[0].get("terms_matched") if fb else None))
+            check(events[-1][2] == len(hits),
+                  "done.total 包含精确和拆词命中", f"{events[-1][2]} / {len(hits)}")
+            check(api.search("zzz-not-exist").get("total") == 0,
+                  "完全无关的词仍然 0 命中")
+            check(api._split_search_terms("内燃机 原理")
+                  == ["内燃", "燃机", "原理"],
+                  "拆词：中文 2-gram + 空格切词", str(api._split_search_terms("内燃机 原理")))
+
+            print("\n── 7. 书架搜索：分组 / 书名 / 章节名 ───────────────")
+            tree = api.search_scope_payload()
+            some_group = next((g for g in tree["groups"] if g.get("books")), {})
+            some_book = (some_group.get("books") or [{}])[0]
+            some_chapter = (some_book.get("chapters") or [{}])[0]
+            res_g = api.shelf_search(some_group.get("title") or "")
+            check(any(x.get("id") == some_group.get("id")
+                      for x in res_g["groups"])
+                  or any(x.get("title") == some_group.get("title")
+                         for x in res_g["groups"]),
+                  "能搜到分组名", str(res_g["groups"])[:120])
+            res_b = api.shelf_search(some_book.get("title") or "")
+            check(any(x.get("id") == some_book.get("id")
+                      for x in res_b["books"]),
+                  "能搜到书名", str(res_b["books"])[:120])
+            ctitle = some_chapter.get("title") or ""
+            res_c = api.shelf_search(ctitle)
+            check(any(x.get("book_id") == some_book.get("id")
+                      and x.get("index") == some_chapter.get("index")
+                      for x in res_c["chapters"]),
+                  "能搜到章节名", f"{ctitle!r} -> {len(res_c['chapters'])}")
+            empty = api.shelf_search("完全不存在的东西zzz")
+            check(empty["total"] == 0 and not empty["groups"]
+                  and not empty["books"] and not empty["chapters"],
+                  "书架搜索无结果返回空")
+            # 拆词兜底：把书名拆成两段、中间加空格
+            bt = some_book.get("title") or ""
+            if len(bt) >= 4:
+                qsplit = bt[:2] + " " + bt[-2:]
+                res_split = api.shelf_search(qsplit)
+                check(any(x.get("id") == some_book.get("id")
+                          for x in res_split["books"]),
+                      "书架搜索同样支持拆词兜底", f"{qsplit!r}")
     finally:
         api._source = old_source
         api._cache.clear()
         api._library_cache = None
         api._search_scope_cache = None
+        api._shelf_title_tree_cache = None
 
     print()
     if failures:

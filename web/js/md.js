@@ -13,7 +13,7 @@
  * 几十个小块，进度就能一段一段往前走，而不是「一整条消息一步」。
  */
 
-import { isWidgetStart, parseWidget, renderWidget } from './genui.js?v=3';
+import { isWidgetStart, parseWidget, renderWidget } from './genui.js?v=4';
 import { t } from './i18n.js?v=5';
 import { openZoom } from './zoom.js?v=3';
 

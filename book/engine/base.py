@@ -74,6 +74,12 @@ class Engine(ABC):
         """多轮消息 → 一次回答。默认把消息压成一段提示词。"""
         return self.ask(messages_to_prompt(messages), timeout=timeout)
 
+    def ask_messages_with_cost(self, messages, *, timeout: float = 180):
+        """多轮消息 + 费用；默认沿用上一次调用的 last_meta。"""
+        text = self.ask_messages(messages, timeout=timeout)
+        usd = (getattr(self, "last_meta", None) or {}).get("usd")
+        return text, float(usd or 0.0)
+
     def stream_events(self, messages, *, include_usage: bool = True,
                       timeout: float = 180):
         """流式多轮对话，产统一的事件：

@@ -1791,6 +1791,31 @@ const RENDERERS = {
       img.src = src;
       img.alt = String(attrs.query || '');
       img.loading = 'lazy';
+      img.tabIndex = 0;
+      img.setAttribute('role', 'button');
+      img.title = t('reader.imageCaption');
+      // 和正文里的图一样：点一下收进页边栏看原图（main.js 监听后调
+      // rail.openCard）。事件里带上当前位置的 block_id 和 occurrence，
+      // 同一段里的多张图才能各自成卡、不互相顶掉。
+      const openCard = () => {
+        const d = detail();
+        document.dispatchEvent(new CustomEvent('acb:open-image-card', {
+          detail: {
+            src,
+            query: d.query,
+            occurrence: occ,
+            blockId: d.blockId,
+            el: wrap,
+          },
+        }));
+      };
+      img.addEventListener('click', openCard);
+      img.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openCard();
+        }
+      });
       el.append(img);
       // 只对**手动补过的图**开放换图：补图文件名是 manual-*，后端
       // 按 sidecar 覆盖；正文本来就有的 src 不会走补图通道。

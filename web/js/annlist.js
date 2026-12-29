@@ -12,8 +12,8 @@
  */
 
 import { t } from './i18n.js?v=5';
-import { KINDS, displayFromBlock } from './marks.js?v=58';
-import { renderMarkdown, inlineHtml, linksOnlyHtml } from './md.js?v=54';
+import { KINDS, displayFromBlock } from './marks.js?v=59';
+import { renderMarkdown, inlineHtml, linksOnlyHtml } from './md.js?v=55';
 
 const KIND_THREAD = 'thread';
 

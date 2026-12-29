@@ -7,7 +7,7 @@
 
 import { t } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
-import { confirmAction } from './editmenu.js?v=48';
+import { confirmAction } from './editmenu.js?v=50';
 
 let found = null;   // {latest, current, url}
 

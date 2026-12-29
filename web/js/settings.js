@@ -14,7 +14,7 @@
 
 import { t, lang, setLang } from './i18n.js?v=5';
 import { apiError } from './errors.js?v=1';
-import { confirmAction, info } from './editmenu.js?v=48';
+import { confirmAction, info } from './editmenu.js?v=50';
 import { foundUpdate, checkForUpdate, promptAndOpenUpdate } from './updatecheck.js?v=3';
 
 let active = null;   // 当前打开的面板；重复点「设置」只聚焦，不重建

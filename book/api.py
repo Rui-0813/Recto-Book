@@ -33,11 +33,11 @@ from . import layout as layout_mod
 from . import license as license_mod
 from . import manualimg
 from . import media, overrides, paths, pricing, remoteimg, session_backup
-from . import store, viewedit
+from . import sharelink, store, viewedit
 from . import plan as plan_mod
 from . import vision as vision_mod
 from . import errors
-from .errors import UserValueError
+from .errors import UserRuntimeError, UserValueError
 from .model import Annotation, SourceSession
 from .pipeline import arrange, chapterize, cleanse, segment
 from .sources.builtin import DEMO_ID_PREFIX, TUTORIAL_SID, TUTORIAL_SID_EN
@@ -141,22 +141,9 @@ def _imported_book_ids() -> set[str]:
 # ── 导入 / 删除导入 ───────────────────────────────────────────────────
 
 
-def import_export(tmp_path: Path | str, filename: str = "",
-                  root: Path | str | None = None, picks=None,
-                  lang: str = "zh") -> dict:
-    """把一个上传到临时文件的导出包，变成书架上的书。
-
-    **一段对话 = 一本书**：``result["books"]`` 里每项对应一本。
-    ``root`` 是 ``library/imports`` 的替代（测试用）；生产环境用适配器
-    自己的目录，保证和 ``ImportedSource`` 读的是同一个地方。
-    ``picks`` 是预览里勾选的对话下标。
-    """
+def _finalize_import(result: dict, adapter) -> dict:
+    """导入写盘后的统一收尾：清缓存、算 book_id、补旧顶层字段。"""
     global _library_cache
-    adapter = imported_source()
-    imports_root = Path(root) if root else adapter.root
-    result = importer.import_path(
-        tmp_path, filename, imports_root=imports_root, picks=picks,
-        media_root=imports_root.parent / "media", lang=lang)
     for book in result["books"]:
         sid = book["session_id"]
         _cache.pop(sid, None)        # 万一以前导入过、缓存里是旧解析
@@ -172,6 +159,26 @@ def import_export(tmp_path: Path | str, filename: str = "",
         result["book_id"] = b["book_id"]
         result["path"] = b["path"]
     return result
+
+
+def import_export(tmp_path: Path | str, filename: str = "",
+                  root: Path | str | None = None, picks=None,
+                  lang: str = "zh") -> dict:
+    """把一个上传到临时文件的导出包，变成书架上的书。
+
+    **一段对话 = 一本书**：``result["books"]`` 里每项对应一本。
+    ``root`` 是 ``library/imports`` 的替代（测试用）；生产环境用适配器
+    自己的目录，保证和 ``ImportedSource`` 读的是同一个地方。
+    ``picks`` 是预览里勾选的对话下标。
+    """
+    adapter = imported_source()
+    imports_root = Path(root) if root else adapter.root
+    result = importer.import_path(
+        tmp_path, filename, imports_root=imports_root, picks=picks,
+        media_root=imports_root.parent / "media", lang=lang,
+        # 书架上已有同名书 → 新书像文件一样加（1）（2）……
+        taken_titles=_existing_book_titles(lang))
+    return _finalize_import(result, adapter)
 
 
 def set_imported_image(block_id: str, *, occurrence, query: str,
@@ -284,7 +291,8 @@ def _import_snippet(conv: dict, limit: int = 90) -> str:
 
 
 def import_preview(tmp_path: Path | str, filename: str = "",
-                   root: Path | str | None = None) -> dict:
+                   root: Path | str | None = None,
+                   lang: str = "zh") -> dict:
     """**只解析、不落盘**：返回导入前的预览，供用户勾选。
 
     每一行带 ``existing``：这段对话（按稳定 source_id）已经在哪本导入书里。
@@ -304,9 +312,24 @@ def import_preview(tmp_path: Path | str, filename: str = "",
         raise UserValueError("import.too_big", "文件太大，无法导入",
                              size=size, limit=importer.MAX_RAW_BYTES)
 
-    parsed = importer.parse_export(p.read_bytes(), filename)
+    raw = p.read_bytes()
+    parsed = importer.parse_export(raw, filename)
+    raw_sid = hashlib.sha256(raw).hexdigest()[:32]
+    return _preview_payload(parsed, imports_root, lang=lang,
+                            raw_sid=raw_sid)
+
+
+def _preview_payload(parsed: dict, imports_root: Path, *,
+                     lang: str = "zh", raw_sid: str = "") -> dict:
+    """把 ``parse_export`` 的结果变成预览弹窗要的行 + 聚合统计。"""
     index = importer.source_index(imports_root)
-    titles = importer.deduped_titles(parsed["conversations"])
+    convs = parsed["conversations"]
+    # 标题去重和写盘走同一套规则：已有书的更新保留原名，新书避开书架
+    # 上已有的书名（重名加（1）（2）……）。
+    keep = [bool(importer._existing_target(
+        conv, imports_root, index, len(convs), raw_sid)) for conv in convs]
+    titles = importer.deduped_titles(
+        convs, taken=_existing_book_titles(lang), keep=keep)
 
     rows: list[dict] = []
     will_update = 0
@@ -361,7 +384,89 @@ def import_preview(tmp_path: Path | str, filename: str = "",
     }
 
 
-def import_paste(payload: dict, root: Path | str | None = None) -> dict:
+def _share_payload(payload) -> str:
+    if not isinstance(payload, dict):
+        raise UserValueError("import.share_bad_payload",
+                             "分享导入请求的格式不对。")
+    return str(payload.get("url") or "")
+
+
+def import_share_preview(payload: dict,
+                         root: Path | str | None = None,
+                         lang: str = "zh") -> dict:
+    """``POST /api/import/share/preview``：抓分享页、只解析不落盘。"""
+    url = _share_payload(payload)
+    info = sharelink.load_share(url)
+    filename = f"share-{info['share_id']}.json"
+    raw = sharelink.export_bytes(info["export"])
+    parsed = importer.parse_export(raw, filename)
+    adapter = imported_source()
+    imports_root = Path(root) if root else adapter.root
+    out = _preview_payload(parsed, imports_root, lang=lang,
+                           raw_sid=hashlib.sha256(raw).hexdigest()[:32])
+    out["share_url"] = info["url"]
+    return out
+
+
+def import_share(payload: dict, root: Path | str | None = None,
+                 lang: str = "zh") -> dict:
+    """``POST /api/import/share``：把一条分享链接写成一本书。
+
+    与导出导入共用同一条写盘路径（判重 / 续聊更新 / 消息 ID 规则都一致）；
+    区别只在图片：分享页里是远程地址，这里先下载好再交给 importer 落盘。
+
+    两段式图片导入：首次最多下 40 张（防卡顿）；返回 ``images_total`` /
+    ``images_remaining`` / ``image_estimate_seconds``。用户确认后前端再发
+    ``all_images: true`` + ``session_id``，这次不设时间/张数上限，并复用
+    已经落盘的图继续抓剩下的。
+    """
+    url = _share_payload(payload)
+    picks = payload.get("picks")
+    if picks is not None and not isinstance(picks, (list, str)):
+        raise UserValueError("import.share_bad_payload",
+                             "picks 参数格式不对。")
+    all_images = bool(payload.get("all_images"))
+    resume_sid = str(payload.get("session_id") or "").strip()
+    info = sharelink.load_share(url)
+    export = info["export"]
+    adapter = imported_source()
+    imports_root = Path(root) if root else adapter.root
+    media_root = imports_root.parent / "media"
+    existing_dir = None
+    if all_images and re.fullmatch(r"[0-9a-f]{32}", resume_sid):
+        candidate = media_root / resume_sid
+        if candidate.is_dir():
+            existing_dir = candidate
+    stats: dict = {}
+    assets = sharelink.download_assets(
+        export, unlimited=all_images, existing_dir=existing_dir, stats=stats)
+    filename = f"share-{info['share_id']}.json"
+    result = importer.import_bytes(
+        sharelink.export_bytes(export), filename,
+        imports_root=imports_root, picks=picks,
+        media_root=media_root, lang=lang,
+        extra_assets=assets,
+        taken_titles=_existing_book_titles(lang))
+    result["share_url"] = info["url"]
+    result["images"] = len(assets)
+    result["images_total"] = int(stats.get("total_urls") or len(assets))
+    remaining = int(stats.get("remaining") or 0)
+    result["images_remaining"] = remaining
+    estimate = 0
+    if not all_images and remaining > 0:
+        fetched = int(stats.get("fetched") or 0)
+        elapsed = float(stats.get("seconds") or 0.0)
+        avg = (elapsed / fetched) if fetched > 0 else 0.5
+        avg = max(0.25, min(avg, 5.0))
+        estimate = max(1, int(round(remaining * avg)))
+    result["image_estimate_seconds"] = estimate
+    result["images_all"] = bool(all_images)
+    result["file"] = filename
+    return _finalize_import(result, adapter)
+
+
+def import_paste(payload: dict, root: Path | str | None = None,
+                 lang: str = "zh") -> dict:
     """粘贴 / 书签脚本带来的**已结构化**消息 → 一本书。
 
     带 ``source_id``（ChatGPT 对话 UUID）时：如果这本书已经由导出文件
@@ -422,6 +527,7 @@ def import_paste(payload: dict, root: Path | str | None = None) -> dict:
             # 消息 id 也按改写前的正文算 —— 补图那次重写不能把划线弄丢。
             id_key="\x00".join(texts),
             source_id=source_id,
+            taken_titles=_existing_book_titles(lang),
         )
     result["images"] = _count
     sid = result["session_id"]
@@ -820,6 +926,9 @@ _catalog_cache: tuple[tuple, dict] | None = None
 #: 每本书都要拼装一次才知道章名，第一次打开筛选面板时不便宜。
 _search_scope_cache: tuple[tuple, dict] | None = None
 
+#: 书架搜索用的「分组 / 书 / 章节」标题树缓存（同样跟书架戳走）。
+_shelf_title_tree_cache: tuple[tuple, dict] | None = None
+
 
 # ── 会话 ──────────────────────────────────────────────────────────────
 
@@ -1119,6 +1228,89 @@ def _forget_layout_caches() -> None:
     _readings_cache.clear()
 
 
+def _visible_book_titles(lang: str = "zh") -> list[tuple[str, str]]:
+    """书架当前可见的 (书 id, 书名) —— 书名查重 / 导入去重用。
+
+    包含合成组（教程 / 我的对话 / 导入）和「未归置」；隐藏的书不算，
+    否则删掉的书会一直占着名字。
+    """
+    base = _shelf_layout(lang)
+    out: list[tuple[str, str]] = []
+    for g in base["lay"].get("groups") or []:
+        if g.get("hidden"):
+            continue
+        for b in g.get("books") or []:
+            if b.get("hidden") or not b.get("id"):
+                continue
+            title = str(b.get("title") or "").strip()
+            if title:
+                out.append((str(b.get("id")), title))
+    return out
+
+
+def _existing_book_titles(lang: str = "zh") -> list[str]:
+    """书架上现有的书名 —— 导入新书时避开它们。"""
+    return [title for _bid, title in _visible_book_titles(lang)]
+
+
+def _taken_title_keys(lang: str = "zh", exclude_ids=()) -> set[str]:
+    exclude = {str(x) for x in (exclude_ids or ())}
+    return {
+        importer.title_key(title)
+        for bid, title in _visible_book_titles(lang)
+        if bid not in exclude
+    }
+
+
+def _title_taken(title: str, *, lang: str = "zh",
+                 exclude_ids=()) -> bool:
+    return importer.title_key(title) in _taken_title_keys(lang, exclude_ids)
+
+
+def _unique_book_title(title: str, *, lang: str = "zh",
+                       exclude_ids=()) -> str:
+    """自动避开已有书名：重名就像文件一样加（1）（2）……"""
+    return importer.unique_title(
+        _clean_title(title, 120), _taken_title_keys(lang, exclude_ids))
+
+
+def _book_self_ids(book_id: str, sources, lang: str = "zh") -> set[str]:
+    """「这本书自己」在书架上的 id 集合 —— 查重时要把自己排除掉。
+
+    书的 id 可能是视图 id、旧会话深链、合成书 id；按来源集合认最稳。
+    """
+    base = _shelf_layout(lang)
+    out: set[str] = {str(book_id or "")}
+    srcs = {str(s) for s in (sources or []) if s}
+    if len(srcs) == 1:
+        out.add(layout_mod._book_id_for_session(next(iter(srcs))))
+    if srcs:
+        for g in base["lay"].get("groups") or []:
+            for b in g.get("books") or []:
+                if set(layout_mod._book_sources(b)) == srcs:
+                    out.add(str(b.get("id") or ""))
+    out.discard("")
+    return out
+
+
+def _part_title_target_ids(sid: str, lang: str = "zh") -> set[str]:
+    """改某场源会话的名字（parts.title）时，书架上哪几本书的标题跟着变。"""
+    base = _shelf_layout(lang)
+    out: set[str] = {layout_mod._book_id_for_session(sid)}
+    for g in base["lay"].get("groups") or []:
+        for b in g.get("books") or []:
+            bid = str(b.get("id") or "")
+            if bid in out:
+                continue
+            try:
+                if layout_mod.covers_whole_session(b, base["readings"]) == sid:
+                    out.add(bid)
+            except (OSError, ValueError):
+                continue
+    out.discard("")
+    return out
+
+
 def _composite_reading(comp: dict):
     """把复合书定义拼成一份可渲染的 (单元, 章, 被删块, 元信息)。
 
@@ -1288,11 +1480,15 @@ def _shelved(ov: dict | None = None):
     return kept, {s.session_id: s for s in kept}, dropped
 
 
-def _rechapter_estimate(sources: list[str], by_id: dict[str, SourceSession]) -> dict:
+def _rechapter_estimate(sources: list[str], by_id: dict[str, SourceSession],
+                        lang: str = "zh",
+                        existing_titles: list[str] | None = None) -> dict:
     """「AI 重新分章」的花费预估。
 
     只对**合格**（合法章首 >= 3）的源会话计价 —— 不合格的会被跳过、
     不花钱。确认框上的数字必须等于真正会尝试的花费，否则用户会觉得被骗。
+    ``existing_titles`` 和真正调用时分章提示词里「避开已有书名」那份
+    是同一份，预估字符数才不会偏离。
     """
     items: list[dict] = []
     total = 0.0
@@ -1324,7 +1520,9 @@ def _rechapter_estimate(sources: list[str], by_id: dict[str, SourceSession]) -> 
         chars = s.char_count
         eligible = chapterize.valid_start_count(s) >= chapterize.MIN_CHAPTERS
         units = segment.as_reading_units(s) if eligible else []
-        usd = chapterize.estimate_usd(s, units) if eligible else 0.0
+        usd = (chapterize.estimate_usd(s, units, lang=lang,
+                                       existing_titles=existing_titles)
+               if eligible else 0.0)
         total += usd
         if eligible:
             eligible_n += 1
@@ -1332,7 +1530,9 @@ def _rechapter_estimate(sources: list[str], by_id: dict[str, SourceSession]) -> 
             "session_id": sid,
             "title": (s.title or "").strip() or sid[:8],
             "chars": chars,
-            "prompt_chars": chapterize.prompt_chars(s, units) if eligible else 0,
+            "prompt_chars": (chapterize.prompt_chars(
+                s, units, lang=lang, existing_titles=existing_titles)
+                if eligible else 0),
             "usd": round(usd, 4),
             "cost_known": cost_known,
             "eligible": eligible,
@@ -1430,7 +1630,10 @@ def book_payload(book_id: str, lang: str = "zh") -> dict:
         # 这本书的内容来自哪些源会话。标注永远挂在源会话上，不挂在书 id 上。
         "annotation_sources": sources,
         # 「AI 重新分章」按钮的确认框用它：几场、几场合格、花多少钱。
-        "rechapter_estimate": _rechapter_estimate(sources, by_id),
+        "rechapter_estimate": _rechapter_estimate(
+            sources, by_id, lang=lang,
+            existing_titles=[t for bid, t in _visible_book_titles(lang)
+                             if bid not in _book_self_ids(book_id, sources, lang)]),
         # 兼容旧复合书的标注归属（见上）。前端把它和 sources 一起当作
         # 「可以加载/回写的 book 集合」。
         "legacy_annotation_books": legacy_books,
@@ -1456,6 +1659,9 @@ def book_payload(book_id: str, lang: str = "zh") -> dict:
                              if group.get("unplaced")
                              else group.get("title"))}
                   if group else None),
+        # 「未归置」里的书是现算的视图，改不了名；前端据此不显示
+        # 「顺便改书名」勾选框。
+        "unplaced": bool(group.get("unplaced")) if group else False,
         "warnings": asm.get("warnings") or [],
     }
 
@@ -2075,6 +2281,52 @@ def _para_excerpt(text: str, at: int, n: int, limit: int = 1400) -> str:
     return text[a:b]
 
 
+_CJK_RUN_RE = re.compile(r"[㐀-鿿]+")
+_WORD_RUN_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def _term_need(n: int) -> int:
+    """拆词匹配至少命中多少个词条：约 60%，多词时至少 2 个。"""
+    if n <= 0:
+        return 0
+    return max(1, (3 * n + 4) // 5)
+
+
+def _split_search_terms(q: str) -> list[str]:
+    """整句搜不到时的拆词：按空白/标点切开；中文连续段拆 2-gram，
+    英文/数字按单词拆。不依赖词典，中英混排也能用。"""
+    text = str(q or "").strip().lower()
+    if not text:
+        return []
+    terms: list[str] = []
+    for piece in re.split(r"[^0-9A-Za-z㐀-鿿]+", text):
+        if not piece:
+            continue
+        for word in _WORD_RUN_RE.findall(piece):
+            if (len(word) >= 2 or not terms) and word not in terms:
+                terms.append(word)
+        for run in _CJK_RUN_RE.findall(piece):
+            if len(run) == 1:
+                if run not in terms:
+                    terms.append(run)
+            else:
+                for i in range(len(run) - 1):
+                    term = run[i:i + 2]
+                    if term not in terms:
+                        terms.append(term)
+    return terms[:16]
+
+
+def _chapter_at(chapters: list[dict], index: int) -> dict:
+    ch = chapters[0] if chapters else {"index": 0, "title": ""}
+    for c in chapters:
+        if c["start_index"] <= index:
+            ch = c
+        else:
+            break
+    return ch
+
+
 def _scan_units(units: list[dict], chapters: list[dict], needle: str) -> list[dict]:
     """在一本书的单元里找关键词。源会话与复合书共用同一套口径。"""
     hits = []
@@ -2087,12 +2339,7 @@ def _scan_units(units: list[dict], chapters: list[dict], needle: str) -> list[di
             continue
 
         # 命中的是哪一章（章边界是段落编号，所以直接比大小即可）
-        ch = chapters[0] if chapters else {"index": 0, "title": ""}
-        for c in chapters:
-            if c["start_index"] <= i:
-                ch = c
-            else:
-                break
+        ch = _chapter_at(chapters, i)
 
         # 片段边界让开公式/行内代码：宁可多带一句上下文，也不要切出半截 LaTeX
         a, b, lo, hi = _safe_window(text, at, len(needle))
@@ -2112,6 +2359,48 @@ def _scan_units(units: list[dict], chapters: list[dict], needle: str) -> list[di
             "after": text[hi:b],
             # 右栏「对照」要看的整段（不是列表里那 60 字）
             "excerpt": _para_excerpt(text, at, len(needle)),
+        })
+        if len(hits) >= 40:
+            break
+    return hits
+
+
+def _scan_units_terms(units: list[dict], chapters: list[dict],
+                      terms: list[str]) -> list[dict]:
+    """拆词兜底：每个块里必须命中足够多的词条（约 60%）。
+    命中位置以最早出现的词条为准；返回形状和 ``_scan_units`` 一样。"""
+    if not terms:
+        return []
+    need = _term_need(len(terms))
+    hits = []
+    for i, u in enumerate(units):
+        if u.get("placement") != "prose":
+            continue
+        text = u.get("text") or ""
+        lower = text.lower()
+        found: list[tuple[int, str]] = []
+        for term in terms:
+            pos = lower.find(term)
+            if pos >= 0:
+                found.append((pos, term))
+        if len(found) < need:
+            continue
+        found.sort(key=lambda item: (item[0], -len(item[1])))
+        at, primary = found[0]
+        ch = _chapter_at(chapters, i)
+        a, b, lo, hi = _safe_window(text, at, len(primary))
+        hits.append({
+            "source_unit_index": i,
+            "block_id": u.get("block_id") or "",
+            "offset": at,
+            "chapter": ch["index"],
+            "chapter_title": ch["title"],
+            "role": u.get("role"),
+            "before": text[a:lo],
+            "match": text[lo:hi],
+            "after": text[hi:b],
+            "excerpt": _para_excerpt(text, at, len(primary)),
+            "terms_matched": [term for _pos, term in found],
         })
         if len(hits) >= 40:
             break
@@ -2255,29 +2544,62 @@ def search_events(q: str, limit: int = 150, lang: str = "zh",
 
     needle = q.lower()
     total = 0
-    for sid in wanted:
-        try:
-            _s, units, chapters, _hidden = _source_readings(sid)
-        except (OSError, ValueError):
-            continue
-        for hit in _scan_units(units, chapters, needle):
-            raw = layout_mod.raw_block_id(hit.get("block_id") or "")
-            bids = index.get(raw)
+
+    def emit(units, chapters, hit):
+        """把一条原始命中按可见性与范围过滤后产出；返回是否算命中。"""
+        raw = layout_mod.raw_block_id(hit.get("block_id") or "")
+        bids = index.get(raw)
+        if not bids:
+            return False          # 被删除的区间 / 不可见的块
+        if allowed is not None:
+            # 块在书里，但要落在勾选的那几章里才算命中。
+            bids = [bid for bid in bids if raw in allowed.get(bid, ())]
             if not bids:
-                continue          # 被删除的区间 / 不可见的块
-            if allowed is not None:
-                # 块在书里，但要落在勾选的那几章里才算命中。
-                bids = [bid for bid in bids if raw in allowed.get(bid, ())]
-                if not bids:
+                return False
+        hit["block_id"] = raw
+        ok = False
+        for bid in bids:
+            info = infos.get(bid)
+            if info:
+                info["hits"].append(hit)
+                ok = True
+        return ok
+
+    def run_scan(scan_fn, *, skip_blocks=None, fallback=False):
+        nonlocal total
+        for sid in wanted:
+            try:
+                _s, units, chapters, _hidden = _source_readings(sid)
+            except (OSError, ValueError):
+                continue
+            for hit in scan_fn(units, chapters):
+                raw = layout_mod.raw_block_id(hit.get("block_id") or "")
+                if skip_blocks is not None and raw in skip_blocks:
                     continue
-            total += 1
-            hit["block_id"] = raw
-            for bid in bids:
-                info = infos.get(bid)
-                if info:
-                    info["hits"].append(hit)
-                    # 一条命中可能同时属于两本书：两本都要收到（语义见上）
-                    yield ("hit", info, hit)
+                if fallback:
+                    hit["fallback"] = True
+                if not emit(units, chapters, hit):
+                    continue
+                total += 1
+                for bid in index.get(hit["block_id"]) or ():
+                    info = infos.get(bid)
+                    if info:
+                        yield ("hit", info, hit)
+
+    # 1) 先搜完整输入（短语精确匹配）。
+    for event in run_scan(lambda units, chs: _scan_units(units, chs, needle)):
+        yield event
+    exact_blocks = {h.get("block_id")
+                    for v in infos.values() for h in v["hits"]}
+
+    # 2) 拆词命中永远跟在精确命中后面（默认不混进精确结果；精确里出现过的
+    #    块不再重复算拆词命中）。中文 2-gram / 英文单词。
+    terms = _split_search_terms(q)
+    if terms and not (len(terms) == 1 and terms[0] == needle):
+        for event in run_scan(
+                lambda units, chs: _scan_units_terms(units, chs, terms),
+                skip_blocks=exact_blocks, fallback=True):
+            yield event
 
     # 命中的书多、每本命中少时，先显示命中最多的
     groups = [v for v in infos.values() if v["hits"]]
@@ -2381,6 +2703,121 @@ def search_scope_payload(lang: str = "zh") -> dict:
     return payload
 
 
+def _shelf_title_tree(lang: str = "zh") -> dict:
+    """书架搜索的数据源：分组 → 书 → 章节标题（含空书，和书架一致）。"""
+    global _shelf_title_tree_cache
+    stamp = _library_stamp(lang)
+    if _shelf_title_tree_cache and _shelf_title_tree_cache[0] == stamp:
+        return _shelf_title_tree_cache[1]
+
+    plan = _search_plan(lang)
+    lay = plan["lay"]
+    by_id = plan["by_id"]
+    ov = plan["ov"]
+    groups: list[dict] = []
+    for g in lay.get("groups") or []:
+        if g.get("hidden"):
+            continue
+        if g.get("unplaced"):
+            gtitle = i18n_mod.tr(lang, "unplaced.group")
+        else:
+            gtitle = str(g.get("title") or "（未命名）")
+        books: list[dict] = []
+        for b in g.get("books") or []:
+            if b.get("hidden") or not b.get("id"):
+                continue
+            chapters: list[dict] = []
+            try:
+                asm = layout_mod.assemble(b, plan["readings"], by_id, ov=ov)
+                chapters = [
+                    {"index": int(c.get("index") or 0),
+                     "title": str(c.get("title") or "")}
+                    for c in (asm.get("chapters") or [])
+                ]
+            except (OSError, ValueError):
+                chapters = []
+            books.append({
+                "id": str(b.get("id") or ""),
+                "title": str(b.get("title") or "（未命名）"),
+                "chapters": chapters,
+            })
+        if not books and not g.get("empty_ok"):
+            continue
+        groups.append({"id": str(g.get("id") or ""), "title": gtitle,
+                       "books": books})
+    payload = {"groups": groups}
+    _shelf_title_tree_cache = (stamp, payload)
+    return payload
+
+
+def _title_match_score(title: str, needle: str, terms: list[str]) -> int:
+    """标题匹配度：完整 > 前缀 > 包含 > 拆词部分命中（返回 0 表示不匹配）。"""
+    t = str(title or "").strip().lower()
+    if not t:
+        return 0
+    if t == needle:
+        return 100
+    if t.startswith(needle):
+        return 80
+    if needle in t:
+        return 60
+    if not terms:
+        return 0
+    matched = sum(1 for term in terms if term in t)
+    if matched and matched >= _term_need(len(terms)):
+        return 30 + int(20 * matched / len(terms))
+    return 0
+
+
+def shelf_search(q: str, lang: str = "zh") -> dict:
+    """书架标题搜索：分组名 / 书名 / 章节名，整句优先 + 拆词兜底。"""
+    q = str(q or "").strip()
+    if not q:
+        return {"q": "", "terms": [], "groups": [], "books": [],
+                "chapters": [], "total": 0}
+    needle = q.lower()
+    terms = _split_search_terms(q)
+    tree = _shelf_title_tree(lang)
+    groups_out: list[dict] = []
+    books_out: list[dict] = []
+    chapters_out: list[dict] = []
+    for g in tree["groups"]:
+        score = _title_match_score(g["title"], needle, terms)
+        if score:
+            groups_out.append({
+                "id": g["id"], "title": g["title"], "score": score,
+            })
+        for b in g["books"]:
+            score = _title_match_score(b["title"], needle, terms)
+            if score:
+                books_out.append({
+                    "id": b["id"], "title": b["title"],
+                    "group_id": g["id"], "group_title": g["title"],
+                    "score": score,
+                })
+            for ch in b["chapters"]:
+                score = _title_match_score(ch["title"], needle, terms)
+                if score:
+                    chapters_out.append({
+                        "book_id": b["id"], "book_title": b["title"],
+                        "group_id": g["id"], "group_title": g["title"],
+                        "index": ch["index"], "title": ch["title"],
+                        "score": score,
+                    })
+    groups_out.sort(key=lambda x: -x["score"])
+    books_out.sort(key=lambda x: -x["score"])
+    chapters_out.sort(key=lambda x: -x["score"])
+    groups_out = groups_out[:50]
+    books_out = books_out[:50]
+    chapters_out = chapters_out[:80]
+    return {
+        "q": q, "terms": terms,
+        "groups": groups_out, "books": books_out,
+        "chapters": chapters_out,
+        "total": len(groups_out) + len(books_out) + len(chapters_out),
+    }
+
+
 def search(q: str, limit: int = 150, lang: str = "zh",
            scope: dict[str, set[int]] | None = None) -> dict:
     """一次拿全的结果（脚本 / 工具 / 旧客户端用）。
@@ -2396,8 +2833,86 @@ def search(q: str, limit: int = 150, lang: str = "zh",
     return {"q": (q or "").strip(), "groups": groups, "total": total}
 
 
+#: Ask AI「参考本章图片」的预算：最多 4 张、总原始字节 8MB。
+#: 和书内对话单条消息的图片上限一致；每问一次都要重新上传，不能无限带。
+_ASK_IMAGES_MAX = 4
+_ASK_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _ask_image_data_urls(images) -> list[str]:
+    """把前端传来的本章图片路径（``/media/…`` / ``/tutorial/…``）转成 data URL。
+
+    只认本地书库里的图片，拒绝远程 URL / 路径穿越；超预算直接截断。
+    转 base64 后作为多模态 ``image_url`` 片段发给模型。
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    used_bytes = 0
+    media_root = paths.library_root() / "media"
+    web_root = paths.bundle_root() / "web"
+    for item in (images or []):
+        src = item.get("src") if isinstance(item, dict) else item
+        src = str(src or "").strip()
+        if not src or src in seen:
+            continue
+        url = ""
+        size = 0
+        if src.startswith("/media/"):
+            rest = src[len("/media/"):]
+            sid, _, fname = rest.partition("/")
+            path = media.image_path(media_root, sid, fname)
+            if path is None or not path.is_file():
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size <= 0 or size > media.MAX_IMAGE_BYTES:
+                continue
+            if used_bytes + size > _ASK_IMAGE_BYTES:
+                break
+            url = media.image_data_url(media_root, sid, fname)
+        elif src.startswith("/tutorial/"):
+            fname = src[len("/tutorial/"):]
+            if not fname or "/" in fname or "\\" in fname:
+                continue
+            base = (web_root / "tutorial").resolve()
+            try:
+                path = (base / fname).resolve()
+                path.relative_to(base)
+            except (OSError, ValueError):
+                continue
+            if not path.is_file():
+                continue
+            try:
+                size = path.stat().st_size
+                raw = path.read_bytes() if size <= media.MAX_IMAGE_BYTES else b""
+            except OSError:
+                continue
+            if not raw:
+                continue
+            mime = media.sniff_image_mime(raw)
+            if mime not in media.IMAGE_MIMES:
+                continue
+            if used_bytes + size > _ASK_IMAGE_BYTES:
+                break
+            url = "data:%s;base64,%s" % (
+                mime, base64.b64encode(raw).decode("ascii"))
+        else:
+            continue
+        if not url:
+            continue
+        seen.add(src)
+        out.append(url)
+        used_bytes += size
+        if len(out) >= _ASK_IMAGES_MAX:
+            break
+    return out
+
+
 def _ask_prompt(text: str, history: list[str], question: str,
-                context: str = "", lang: str = "zh") -> str:
+                context: str = "", lang: str = "zh",
+                images: int = 0) -> str:
     """拼 Ask AI 的提示词。**语言决定模板**，不只是界面文案。
 
     单独拆出来是为了能在不花钱调模型的前提下测「英文界面会不会发英文
@@ -2412,9 +2927,18 @@ def _ask_prompt(text: str, history: list[str], question: str,
         head = "\n\n【这段话所在的一章（供你理解上下文，不一定都要用到）】\n"
         no_text = "（没有选中文字）"
         no_history = "（这是第一个问题）"
+    image_note = ""
+    if images > 0:
+        image_note = (
+            "\n\n[Chapter images] %d image(s) from this chapter are "
+            "attached; use them when helpful." % images
+            if en else
+            "\n\n【本章图片】随消息附上了本章的 %d 张图片，必要时请结合图片内容回答。"
+            % images
+        )
 
     prompt = (_ASK_PROMPT_EN if en else _ASK_PROMPT).format(
-        text=(text or no_text) + (head + context if context else ""),
+        text=(text or no_text) + (head + context if context else "") + image_note,
         history="\n".join(history) or no_history,
         question=question,
     )
@@ -2422,7 +2946,7 @@ def _ask_prompt(text: str, history: list[str], question: str,
 
 
 def ai_ask(text: str, messages: list[dict], question: str, context: str = "",
-           lang: str = "zh") -> dict:
+           lang: str = "zh", images=None) -> dict:
     """就一段话和读者对话。
 
     两样东西缺一不可：
@@ -2435,6 +2959,10 @@ def ai_ask(text: str, messages: list[dict], question: str, context: str = "",
     ``lang`` 是**请求的界面语言**：英文界面必须发英文提示词，否则模型
     会跟着中文模板用中文回答（2026-10-22 用户实测报的 bug）。
 
+    ``images`` 是读者勾选「参考本章图片」后前端传来的本章图片本地路径列表；
+    最多带 4 张 / 8MB，会以 OpenAI 兼容的 ``image_url`` 多模态片段发给
+    支持视觉的模型；模型确定不支持视觉时直接返回 ``ai.vision_unsupported``。
+
     每次调用都带约 2 万 token 的固定系统提示，再短的对话也要付这笔
     输入费。所以是按住一次花一次，不做自动触发。
     """
@@ -2445,14 +2973,25 @@ def ai_ask(text: str, messages: list[dict], question: str, context: str = "",
         return {"error": "没有提问", "code": "ai.no_question"}
 
     en = i18n_mod.normalize(lang) == "en"
+    data_urls = _ask_image_data_urls(images)
+    if data_urls:
+        cap = vision_status()
+        if cap.get("status") == vision_mod.STATUS_NO:
+            model = str(cap.get("model") or "")
+            label = ("「%s」" % model) if model else "当前模型"
+            return {
+                "error": "%s不支持图片输入，请在设置里换用支持视觉的模型。" % label,
+                "code": "ai.vision_unsupported",
+                "params": {"model": model},
+            }
 
     # 打个日志：上下文到底有没有送进来，一眼就能看出来。
     # frozen（console=False）下 sys.stderr 可能是 None，先判一下。
     import sys
     if sys.stderr is not None:
-        sys.stderr.write("  ai_ask: 选中 %d 字 / 上下文 %d 字 / 提问 %d 字 / %s\n"
+        sys.stderr.write("  ai_ask: 选中 %d 字 / 上下文 %d 字 / 提问 %d 字 / 图片 %d 张 / %s\n"
                          % (len(text), len(context), len(question),
-                            "en" if en else "zh"))
+                            len(data_urls), "en" if en else "zh"))
 
     history = []
     for m in (messages or [])[-8:]:          # 只带最近 8 轮，免得越聊越贵
@@ -2466,12 +3005,26 @@ def ai_ask(text: str, messages: list[dict], question: str, context: str = "",
         if body:
             history.append(label + body)
 
-    prompt = _ask_prompt(text, history, question, context, lang)
+    prompt = _ask_prompt(text, history, question, context, lang,
+                         images=len(data_urls))
 
     cost = 0.0
     try:
         eng = _get_engine()
-        if hasattr(eng, "ask_with_cost"):
+        if data_urls:
+            parts = [{"type": "text", "text": prompt}]
+            parts.extend({"type": "image_url", "image_url": {"url": u}}
+                         for u in data_urls)
+            msgs = [{"role": "user", "content": parts}]
+            if hasattr(eng, "ask_messages_with_cost"):
+                answer, cost = eng.ask_messages_with_cost(msgs)
+            elif hasattr(eng, "ask_messages"):
+                answer = eng.ask_messages(msgs)
+            else:
+                raise UserRuntimeError(
+                    "ai.vision_unsupported",
+                    "当前引擎不支持图片输入。")
+        elif hasattr(eng, "ask_with_cost"):
             answer, cost = eng.ask_with_cost(prompt)
         else:
             answer = eng.ask(prompt)
@@ -2492,13 +3045,50 @@ def ai_ask(text: str, messages: list[dict], question: str, context: str = "",
 
 
 
+def _apply_book_title(book_id: str, sources: list[str], title: str,
+                      lang: str = "zh") -> dict:
+    """AI 重新分章后顺便改名：按书的种类把标题写到真正存它的地方。
+
+    普通书 = ``overrides.layout`` 里的书名；live / 导入 = ``overrides.parts``；
+    「未归置」和内置教程改不了。返回 ``edit()`` 的形状（``ok`` / ``error``）。
+    """
+    base = _shelf_layout(lang)
+    hit = layout_mod.find_book(base["lay"], book_id)
+    if hit is not None:
+        _g, b = hit
+        if b.get("unplaced"):
+            return {"error": "这本书在「未归置」里，不能直接改名",
+                    "code": "edit.unplaced_book_rename"}
+        if b.get("live") or b.get("imported"):
+            sids = layout_mod._book_sources(b) or list(sources or [])
+            if not sids:
+                return {"error": "找不到这本书的源会话",
+                        "code": "edit.session_missing"}
+            return edit({"action": "rename_part", "session_id": sids[0],
+                         "title": title}, lang=lang)
+        return edit({"action": "rename_view_book", "book_id": book_id,
+                     "title": title}, lang=lang)
+    if _is_composite(book_id):
+        return edit({"action": "rename_part", "session_id": book_id,
+                     "title": title}, lang=lang)
+    if len(sources) == 1:
+        return edit({"action": "rename_part", "session_id": sources[0],
+                     "title": title}, lang=lang)
+    return {"error": "找不到这本书（书架可能刚被重新归置过，请刷新）",
+            "code": "view.book_missing"}
+
+
 def ai_rechapter(book_id: str = "", session_id: str = "",
-                 lang: str = "zh") -> dict:
+                 lang: str = "zh", rename_title: bool = False) -> dict:
     """按书触发「AI 重新分章」。
 
     **改的是源会话，不是书。** 一章的边界属于源会话的分章缓存；一本书
     只是引用若干源会话的区间视图。所以重分一场会话会同时影响所有
     包含它的书 —— 确认框必须把这一点告诉用户。
+
+    ``rename_title=True`` 时顺便把这本书的书名改成 AI 起的名字
+    （弹窗里的勾选框）。AI 看到的「已有书名」不包含这本书自己；就算
+    AI 还是起了重名，也会自动加（1）（2）避开。
 
     逐场 try/except：一场失败不影响其他场，失败场的旧缓存原样保留。
     """
@@ -2508,7 +3098,7 @@ def ai_rechapter(book_id: str = "", session_id: str = "",
                              "需要 {book_id}（或 {session_id}）")
 
     # 复用三种 id 的解析：区间书 / 旧复合书 / 旧会话深链
-    payload = book_payload(target)
+    payload = book_payload(target, lang=lang)
     sids = list(dict.fromkeys(payload.get("annotation_sources") or []))
     if not sids:
         raise UserValueError("rechapter.no_source",
@@ -2529,6 +3119,11 @@ def ai_rechapter(book_id: str = "", session_id: str = "",
     # 「截至此刻」的快照；之后新聊的内容由 cached_for 续在后面。
     chapterize.backup_targets()
 
+    target_book_id = str((payload.get("book") or {}).get("id") or target)
+    self_ids = _book_self_ids(target_book_id, sids, lang)
+    taken_titles = [t for bid, t in _visible_book_titles(lang)
+                    if bid not in self_ids]
+
     results: list[dict] = []
     total = 0.0
     for sid in sids:
@@ -2543,12 +3138,14 @@ def ai_rechapter(book_id: str = "", session_id: str = "",
                 units = segment.as_reading_units(session)
                 # 引擎也放在循环里构造：初始化失败只算这一场
                 r = chapterize.rebuild(_get_engine(), session, units,
-                                       lang=lang)
+                                       lang=lang,
+                                       existing_titles=taken_titles)
                 # 模型回了结果（哪怕章节为空）就算成功，开始试用计时。
                 license_mod.note_ai_success()
                 item["chapters"] = len(r["chapters"])
                 item["cost"] = float(r.get("cost") or 0.0)
                 item["cost_known"] = bool(r.get("cost_known", True))
+                item["suggested_title"] = str(r.get("title") or "")
                 if not item["chapters"]:
                     item["error"] = "AI 没有给出可用的分章结果"
                     item["code"] = "rechapter.no_result"
@@ -2561,12 +3158,38 @@ def ai_rechapter(book_id: str = "", session_id: str = "",
         total += item["cost"]
         results.append(item)
 
+    # 勾了「顺便改书名」：取第一场成功分章给出的书名校内去重后写回。
+    rename = None
+    if rename_title:
+        suggested = next((
+            str(item.get("suggested_title") or "").strip()
+            for item in results
+            if not item.get("error") and not item.get("skipped")
+            and str(item.get("suggested_title") or "").strip()), "")
+        if suggested:
+            final = _unique_book_title(suggested, lang=lang,
+                                       exclude_ids=self_ids)
+            current = str((payload.get("book") or {}).get("title") or "")
+            if importer.title_key(final) == importer.title_key(current):
+                rename = {"ok": True, "changed": False, "title": current}
+            else:
+                applied = _apply_book_title(target_book_id, sids,
+                                            final, lang=lang)
+                if applied.get("error"):
+                    rename = {"ok": False,
+                              "error": str(applied.get("error") or ""),
+                              "code": str(applied.get("code") or ""),
+                              "params": dict(applied.get("params") or {})}
+                else:
+                    rename = {"ok": True, "changed": True, "title": final}
+
     return {
         "results": results,
         "total_cost": round(total, 4),
         "total_cost_cny": round(total * chapterize.CNY_PER_USD, 3),
         # 任何一场认不出价格，总花费就不能当作准确数字显示。
         "total_cost_known": all(bool(r.get("cost_known", True)) for r in results),
+        "rename": rename,
     }
 
 
@@ -4090,17 +4713,17 @@ def _touches_builtin(body: dict) -> bool:
     return False
 
 
-def edit(body: dict) -> dict:
+def edit(body: dict, lang: str = "zh") -> dict:
     """所有编辑的入口：串行化「读 → 改 → 写」。
 
     并发保护放在这里，而不是 `edit()` 内部每个分支各自加 ——
     锁的范围必须覆盖整次 load→modify→save，否则两个请求仍会交错。
     """
     with overrides.WRITE_LOCK:
-        return _edit_locked(body)
+        return _edit_locked(body, lang)
 
 
-def _edit_locked(body: dict) -> dict:
+def _edit_locked(body: dict, lang: str = "zh") -> dict:
     """改名或删除一本书 / 一个条目 / 一章。
 
     **所有编辑只写 overrides.json**，不碰源会话、不碰标注。
@@ -4164,6 +4787,11 @@ def _edit_locked(body: dict) -> dict:
             title = _clean_title(body.get("title"))
             if not title:
                 return fail("名字不能为空", "edit.empty_name")
+            # 书名不可重复：排除“这本书自己”（改同一本书、只改空白都允许）。
+            self_ids = _part_title_target_ids(sid, lang)
+            if _title_taken(title, lang=lang, exclude_ids=self_ids):
+                return fail(f"书名已存在：{title}", "edit.title_exists",
+                            title=title)
             entry["title"] = title
 
     # ── 书架上的一个分组（AI 归置出来的一本书） ──
@@ -4262,7 +4890,7 @@ def _edit_locked(body: dict) -> dict:
     # 旧动作的删除语义（隐藏整场会话）在区间模型下会误伤别的书。
     elif action in _VIEW_ACTIONS:
         try:
-            return _edit_view(data, body)
+            return _edit_view(data, body, lang)
         except ValueError as e:
             # CodedError 自带 code/params；普通 ValueError 只有句子。
             from .errors import payload as error_payload
@@ -4460,7 +5088,7 @@ def _trash_payload(ov: dict, lang: str = "zh") -> list[dict]:
     return out
 
 
-def _edit_view(data: dict, body: dict) -> dict:
+def _edit_view(data: dict, body: dict, lang: str = "zh") -> dict:
     """结构性编辑：分组增删改、书增删改、移书、移章、拆书、合并。
 
     统一流程：
@@ -4577,6 +5205,9 @@ def _edit_view(data: dict, body: dict) -> dict:
         title = _clean_title(body.get("title"))
         if not title:
             raise UserValueError("edit.empty_book_name", "书名不能为空")
+        if _title_taken(title, lang=lang):
+            raise UserValueError("edit.title_exists",
+                                 f"书名已存在：{title}", title=title)
         b = viewedit.add_book(lay, g, title)
         return save({"book_id": b["id"], "group_id": g["id"]})
 
@@ -4589,6 +5220,12 @@ def _edit_view(data: dict, body: dict) -> dict:
         title = _clean_title(body.get("title"))
         if not title:
             raise UserValueError("edit.empty_book_name", "书名不能为空")
+        # 书名不可重复；改自己的名字时排除自己（大小写/空白不同也算没改）。
+        if importer.title_key(title) != importer.title_key(b.get("title")):
+            if _title_taken(title, lang=lang,
+                            exclude_ids={str(b.get("id") or "")}):
+                raise UserValueError("edit.title_exists",
+                                     f"书名已存在：{title}", title=title)
         b["title"] = title
         return save({"book_id": b["id"]})
 
@@ -4618,8 +5255,18 @@ def _edit_view(data: dict, body: dict) -> dict:
         if kind in ("live", "imported"):
             sid = str(entry.get("session_id") or "")
             if sid:
-                data.setdefault("parts", {}).setdefault(sid, {}).pop(
-                    "hidden", None)
+                part = data.setdefault("parts", {}).setdefault(sid, {})
+                cur = str(part.get("title") or book.get("title") or "").strip()
+                if not cur:
+                    try:
+                        cur = str(get_session(sid).title or "").strip()
+                    except (OSError, ValueError):
+                        cur = ""
+                if cur:
+                    final = _unique_book_title(cur, lang=lang)
+                    if importer.title_key(final) != importer.title_key(cur):
+                        part["title"] = final
+                part.pop("hidden", None)
             data["trash"] = [x for x in (data.get("trash") or [])
                              if x is not entry]
             return save({"book_id": book.get("id")})
@@ -4630,14 +5277,17 @@ def _edit_view(data: dict, body: dict) -> dict:
         # 2) 正常布局里的书还要摘掉 hidden；未归置的书没有可摘的对象。
         bid = str(book.get("id") or "")
         hit = viewedit.find_book(lay, bid)
+        base_title = str(book.get("title") or "").strip()
+        restored_title = (_unique_book_title(base_title, lang=lang)
+                          if base_title else "")
         if hit is not None:
             _g, b = hit
             b.pop("hidden", None)
             segs = book.get("segments")
             if isinstance(segs, list) and segs:
                 b["segments"] = copy.deepcopy(segs)
-            if book.get("title"):
-                b["title"] = str(book.get("title") or "")
+            if restored_title:
+                b["title"] = restored_title
         elif not entry.get("group_unplaced") and isinstance(
                 book.get("segments"), list) and book.get("segments"):
             # 书已经不在布局里（极少见）：放回原分组；分组没了就重建。
@@ -4650,6 +5300,8 @@ def _edit_view(data: dict, body: dict) -> dict:
             restored = copy.deepcopy(book)
             restored.pop("hidden", None)
             restored.pop("unplaced", None)
+            if restored_title:
+                restored["title"] = restored_title
             g.setdefault("books", []).append(restored)
         data["trash"] = [x for x in (data.get("trash") or [])
                          if x is not entry]
@@ -4713,8 +5365,16 @@ def _edit_view(data: dict, body: dict) -> dict:
                     "edit.target_unplaced",
                     "目标书在「未归置」里：先把它移到分组，再往里移章节")
         else:
-            title = (_clean_title(body.get("new_book_title"))
-                     or f"{str(src.get('title') or '书')}（新）")
+            raw_title = _clean_title(body.get("new_book_title"))
+            if raw_title:
+                if _title_taken(raw_title, lang=lang):
+                    raise UserValueError("edit.title_exists",
+                                         f"书名已存在：{raw_title}",
+                                         title=raw_title)
+                title = raw_title
+            else:
+                title = _unique_book_title(
+                    f"{str(src.get('title') or '书')}（新）", lang=lang)
             t_group = target_group(body.get("group_id"), src_group)
             target = viewedit.add_book(lay, t_group, title)
 
@@ -4733,8 +5393,9 @@ def _edit_view(data: dict, body: dict) -> dict:
         kept, moved = viewedit.split_from(
             src, _layout_readings, sid, str(body.get("from_block") or ""))
 
-        title = (_clean_title(body.get("title"))
-                 or f"{str(src.get('title') or '书')}（续）")
+        title = _unique_book_title(
+            _clean_title(body.get("title"))
+            or f"{str(src.get('title') or '书')}（续）", lang=lang)
         t_group = target_group(body.get("group_id"), src_group)
         new_book = viewedit.add_book(lay, t_group, title)
         new_book["segments"] = moved
