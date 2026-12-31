@@ -32,7 +32,7 @@ from . import importer
 from . import layout as layout_mod
 from . import license as license_mod
 from . import manualimg
-from . import media, overrides, paths, pricing, remoteimg, session_backup
+from . import media, overrides, parse_cache, paths, pricing, remoteimg, session_backup
 from . import sharelink, store, viewedit
 from . import plan as plan_mod
 from . import vision as vision_mod
@@ -46,6 +46,10 @@ from .sources.registry import default_registry
 #: 全部数据来源的统一入口。上层的代码不需要知道一场会话
 #: 是 Claude Code 导入的，还是应用自己在书里聊出来的。
 _source = default_registry()
+
+#: 默认注册表本身。解析结果的磁盘缓存只在它身上启用 —— 测试会临时把
+#: ``api._source`` 换成内存来源，那些会话不该混进真实书库的缓存。
+_DEFAULT_SOURCE = _source
 
 #: session_id -> ((mtime_ns, size), 解析结果)
 _cache: dict[str, tuple[tuple[int, int], SourceSession]] = {}
@@ -957,11 +961,21 @@ def get_session(session_id: str) -> SourceSession:
     hit = _cache.get(session_id)
     if hit and hit[0] == stamp:
         return hit[1]
+    if _source is _DEFAULT_SOURCE:
+        # 上次启动解析过的会话（源文件没变）直接反序列化，不用重新
+        # 解压 / json.loads 几十 MB 的源文件；见 book/parse_cache.py。
+        cached = parse_cache.lookup(session_id, stamp)
+        if cached is not None:
+            _cache[session_id] = (stamp, cached)
+            return cached
     s = _source.read_session(session_id)
     # 图片在解析时是 base64；**必须在这里落盘并清空**，否则它会随
     # SourceSession 一起被缓存，将来任何一次序列化都会把几 MB 数据带出去。
-    media.materialize(s)
+    # 把源文件戳一起传下去：源没变就不用重写一千多张图。
+    media.materialize(s, stamp=stamp)
     _cache[session_id] = (stamp, s)
+    if _source is _DEFAULT_SOURCE:
+        parse_cache.remember(session_id, stamp, s)
     return s
 
 
@@ -1477,6 +1491,8 @@ def _shelved(ov: dict | None = None):
         except (OSError, ValueError):
             continue
     kept, dropped = cleanse.cleanse(sessions)
+    if _source is _DEFAULT_SOURCE:
+        parse_cache.prune({s.session_id for s in sessions})
     return kept, {s.session_id: s for s in kept}, dropped
 
 
@@ -1613,6 +1629,10 @@ def book_payload(book_id: str, lang: str = "zh") -> dict:
         if set(comp.get("sessions") or []) & set(sources)
     ]
     tutor_sids = _tutor_sids(live_sids)
+    # 查重要排除「这本书自己」的那些 id。**先算一次**：放进列表推导里
+    # 会对每本书都重算一遍（_book_self_ids 里要遍历整个布局），148 本书
+    # 就是 148 次 → 打开一本书从 ~10 毫秒变成 ~800 毫秒。
+    self_ids = _book_self_ids(book_id, sources, lang)
     return {
         "session": {
             "session_id": book_id,
@@ -1633,7 +1653,7 @@ def book_payload(book_id: str, lang: str = "zh") -> dict:
         "rechapter_estimate": _rechapter_estimate(
             sources, by_id, lang=lang,
             existing_titles=[t for bid, t in _visible_book_titles(lang)
-                             if bid not in _book_self_ids(book_id, sources, lang)]),
+                             if bid not in self_ids]),
         # 兼容旧复合书的标注归属（见上）。前端把它和 sources 一起当作
         # 「可以加载/回写的 book 集合」。
         "legacy_annotation_books": legacy_books,
@@ -2536,7 +2556,10 @@ def search_events(q: str, limit: int = 150, lang: str = "zh",
                 continue              # 没被选中的书不用扫它的源会话
             for seg in b.get("segments") or []:
                 sid = seg.get("session_id")
-                if isinstance(sid, str) and sid and sid not in wanted:
+                # 只扫还存在的会话：布局里可能残留已清理的旧会话 id（本机
+                # 有 60 多个），不筛掉的话每查一个都会让来源注册表重扫
+                # 全部适配器（实测一次搜索触发 63 次扫描 → 多花 0.4 秒）。
+                if isinstance(sid, str) and sid in by_id and sid not in wanted:
                     wanted.append(sid)
 
     # 原始块 id → 书 id 列表；已应用 hidden_ranges 与删章。
@@ -4298,7 +4321,7 @@ def pin_claude_backup(session_ids: list) -> dict:
     }
 
 
-def _layout_missing_books(ov: dict) -> dict:
+def _layout_missing_books(ov: dict, known: set[str] | None = None) -> dict:
     """layout 里**源会话已经不存在**的书。
 
     书架本身会把这类书静默跳过（`_shelf_book` 找不到 segs 就返回 None）。
@@ -4306,6 +4329,10 @@ def _layout_missing_books(ov: dict) -> dict:
     这里把“本应显示、但源没了”的书单独统计出来，前端在书架顶部提示。
 
     只统计**完全缺源**的书；部分缺源的章节仍能正常显示，单独给一个计数。
+
+    ``known`` 是本次已扫到的全部会话 id（调用方刚做的 ``list_sessions``）。
+    不传时会逐个 ``_source.exists(s)``：每个失效 id 都会让来源注册表把
+    全部适配器重扫一遍（本机实测 70 个失效 id → 70 次扫描 → 1.5 秒）。
     """
     full: list[dict] = []
     partial = 0
@@ -4322,7 +4349,10 @@ def _layout_missing_books(ov: dict) -> dict:
             sids = [s for s in dict.fromkeys(sids) if s]
             if not sids:
                 continue
-            missing = [s for s in sids if not _source.exists(s)]
+            if known is not None:
+                missing = [s for s in sids if s not in known]
+            else:
+                missing = [s for s in sids if not _source.exists(s)]
             missing_sids.update(missing)
             if len(missing) == len(sids):
                 full.append({
@@ -4435,7 +4465,10 @@ def library_payload(lang: str = "zh") -> dict:
         "total": len(all_sources),
         "dropped": len(dropped),
         # 源会话已经不存在的书：书架会跳过它们，前端据此显示提示。
-        "missing": _layout_missing_books(ov),
+        # 已知会话直接用来源清单（= 文件还在就算存在，和旧口径一致）；
+        # 传集合进去，免得每个失效 id 让注册表重扫一遍（实测 70 个 → 1.5 秒）。
+        "missing": _layout_missing_books(
+            ov, known={sid for sid, _title in _source.list_sessions()}),
         # 回收站：删除的书默认不显示，用户切到「已删除」筛选时再列出来。
         "trash": _trash_payload(ov, lang),
         # 首次启动自动打开教程用。`FIRST_RUN` 在 import 时、迁移之前算好，

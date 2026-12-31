@@ -1,7 +1,7 @@
 {
   "version": 6,
   "title": "Getting Started",
-  "updated_at": "2026-12-27",
+  "updated_at": "2026-12-29",
   "chapters": [
     {
       "id": "01",
@@ -9,7 +9,7 @@
       "blocks": [
         {
           "type": "prose",
-          "text": "This app is a multi-purpose reader that turns **AI conversations into a book** you can actually read. It does not generate anything — it changes how the conversation is presented: your chats with ChatGPT or Claude become books with a table of contents, chapters, highlights, notes and search.\n\nThe shelf ships with one book, **Getting Started** — the one you are reading now. It behaves like any other book: you can highlight and search in it. You just can't rename or delete it, because it belongs to the app."
+          "text": "This app is a personal library that turns your **AI conversations into books** you can actually read. It does not generate anything — it changes how the conversation is presented: your chats with ChatGPT, Claude and other AI tools become books with a table of contents, chapters, highlights, notes and search.\n\nThe shelf ships with one book, **Getting Started** — the one you are reading now. It behaves like any other book: you can highlight and search in it. You just can't rename or delete it, because it belongs to the app."
         },
         {
           "type": "image",
@@ -28,7 +28,7 @@
       "blocks": [
         {
           "type": "prose",
-          "text": "**Left** — the shelf, or the contents of the book you have open. Click a chapter to jump to it; on the shelf, click a book to open it. The AI source filter sits right next to the **Shelf** heading (see chapter 13). At the bottom of the left pane you can see the number of conversations and books (or chapters while reading), with a **Check for updates** button on the right.\n\n**Middle** — the page. Your own messages keep their original layout; the AI's answers are rendered as Markdown. When you reach the start of a chapter, the header shows its name. The shelf toolbar has four buttons in a 2×2 grid: **+ New chat** and **+ New group** on top, **Import…** and **Capture from web…** below. When the AI shows its reasoning, it is collapsed under a **Thinking** label — click the small triangle to expand it; the sample below is a real block you can open."
+          "text": "**Left** — the shelf, or the contents of the book you have open. Click a chapter to jump to it; on the shelf, click a book to open it. The AI source filter sits right next to the **Shelf** heading (see chapter 13). Below the shelf buttons there is a **search box** for the shelf itself: type a group, book or chapter name and matching results are listed right below — click one to jump there. It searches titles only; full-text search lives in the right rail (see chapter 5). At the bottom of the left pane you can see the number of conversations and books (or chapters while reading), with a **Check for updates** button on the right.\n\n**Middle** — the page. Your own messages keep their original layout; the AI's answers are rendered as Markdown. When you reach the start of a chapter, the header shows its name. The shelf toolbar has four buttons in a 2×2 grid: **+ New chat** and **+ New group** on top, **Import…** and **Capture from web…** below. When the AI shows its reasoning, it is collapsed under a **Thinking** label — click the small triangle to expand it; the sample below is a real block you can open."
         },
         {
           "type": "thinking",
@@ -115,7 +115,7 @@
         },
         {
           "type": "prose",
-          "text": "Right-click a book to rename it or move it to another group. Right-click a chapter to rename it, delete it, or split the book from that chapter onwards.\n\n**Groups**: right-click a group heading to rename it or delete the group. Deleting a group only dissolves the group — its books return to **Unplaced**, and the conversations themselves are untouched. Click a group heading to collapse or expand it; the state is remembered, and you can also Tab to the heading and press Enter or Space.\n\nAll of this only changes **how the content is arranged**. The original conversation is never modified.\n\nTry it: open **Import…**, pick any export file and see whether you can uncheck a conversation in the preview. Then right-click a book on the shelf and look at the available actions."
+          "text": "Right-click a book to rename it or move it to another group. Right-click a chapter to rename it, delete it, or split the book from that chapter onwards.\n\n**Groups**: right-click a group heading to rename it or delete the group. Deleting a group only dissolves the group — its books return to **Unplaced**, and the conversations themselves are untouched. Click a group heading to collapse or expand it; the state is remembered, and you can also Tab to the heading and press Enter or Space.\n\nBook titles must be unique: if you rename a book to a title that already exists on the shelf, the app asks you to choose another one. Imports that clash with an existing title get a numbered suffix such as “(1)” or “(2)”.\n\nAll of this only changes **how the content is arranged**. The original conversation is never modified.\n\nTry it: open **Import…**, pick any export file and see whether you can uncheck a conversation in the preview. Then right-click a book on the shelf and look at the available actions."
         },
         {
           "type": "prose",
@@ -182,7 +182,7 @@
       "blocks": [
         {
           "type": "prose",
-          "text": "The search box at the top of the side rail searches **the whole shelf**. Results are grouped by book, each hit shows the sentence with some context, and clicking one jumps to that exact place in the original.\n\nThe funnel button to the right of the search box limits the search scope: it opens a checkable tree of **groups → books → chapters**, so you can search only a few books or chapters. When only some chapters under a group or book are checked, that row is highlighted and its checkbox shows a partial (mixed) state."
+          "text": "The search box at the top of the side rail searches **the whole shelf**. Results are grouped by book, each hit shows the sentence with some context, and clicking one jumps to that exact place in the original.\n\nThe funnel button to the right of the search box limits the search scope: it opens a checkable tree of **groups → books → chapters**, so you can search only a few books or chapters. When only some chapters under a group or book are checked, that row is highlighted and its checkbox shows a partial (mixed) state.\n\nSearch matches the exact characters in the text — it runs locally and does not call a model. When the whole phrase finds nothing, a collapsed **Partial-term matches** section appears under the results: the query is split into smaller terms and passages matching enough of them are collected there. Expand that section to see them; they stay separate from the exact matches above.\n\nClicking **Compare** shows the matched passage with its keywords highlighted. To read the whole chapter it belongs to, click **Show context** in the card's title bar; to scroll back to the match, click the crosshair button (you can still scroll freely afterwards)."
         },
         {
           "type": "image",
@@ -300,7 +300,7 @@
       "blocks": [
         {
           "type": "prose",
-          "text": "These features call a model and therefore cost money, billed by your provider per token. All of them also need a licence or the 7-day trial (chapter 9):\n\n· **Ask AI** — ask about a selected passage, with the chapter as context (see the highlights chapter).\n· **AI re-chaptering** — replaces \"one question = one chapter\" with chapters grouped by topic. Open a book, then use **AI re-chapter** under its title. The confirmation box shows how many conversations are involved, how many are eligible, and an estimate. Ineligible ones are skipped for free. It re-chapters by **source conversation**, so other books that share that conversation change too. A backup is written first."
+          "text": "These features call a model and therefore cost money, billed by your provider per token. All of them also need a licence or the 7-day trial (chapter 9):\n\n· **Ask AI** — ask about a selected passage, with the chapter as context (see the highlights chapter).\n· **AI re-chaptering** — replaces \"one question = one chapter\" with chapters grouped by topic. Open a book, then use **AI re-chapter** under its title. The confirmation box shows how many conversations are involved, how many are eligible, and an estimate. Ineligible ones are skipped for free. It re-chapters by **source conversation**, so other books that share that conversation change too. A backup is written first. The confirmation box also has an **Also rename the book with AI** checkbox (on by default): while re-chaptering, the AI suggests a better title and avoids titles already on the shelf. Uncheck it to keep the current title. Books in **Unplaced** do not offer this option."
         },
         {
           "type": "image",

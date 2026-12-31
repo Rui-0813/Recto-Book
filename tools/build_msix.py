@@ -45,7 +45,8 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-    IgnorableNamespaces="uap rescap">
+    xmlns:desktop7="http://schemas.microsoft.com/appx/manifest/desktop/windows10/7"
+    IgnorableNamespaces="uap rescap desktop7">
 
   <Identity Name="{identity}" Publisher="{publisher}"
             Version="{version}" ProcessorArchitecture="x64" />
@@ -75,6 +76,18 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
           BackgroundColor="transparent"
           Square150x150Logo="Assets\\Square150x150Logo.png"
           Square44x44Logo="Assets\\Square44x44Logo.png" />
+      <!-- 安装时由系统在用户桌面创建快捷方式、卸载时移除。
+           只认 Windows 11（schema 最低 build 19645）；Win10 靠 IgnorableNamespaces
+           忽略整段声明（不会创建快捷方式）。File 只能是 $(Desktop)/(Programs)/
+           (Common Programs) 下的 .lnk；包内不用放 .lnk。 -->
+      <Extensions>
+        <desktop7:Extension Category="windows.shortcut">
+          <desktop7:Shortcut
+              File="$(Desktop)\\Recto Book.lnk"
+              Icon="ai-chat-book.exe"
+              Description="Recto Book" />
+        </desktop7:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

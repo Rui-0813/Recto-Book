@@ -433,14 +433,30 @@ def _path(root: Path | str = store.DEFAULT_LIBRARY) -> Path:
     return Path(root) / "chapters.json"
 
 
+#: 读缓存：path -> ((mtime_ns, size), data)。冷启动书架要为每本书查一次
+#: `cached_for` → `load`，每次重读 600KB JSON 总共 0.5 秒；文件没变就复用。
+_LOAD_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+
+
 def load(root: Path | str = store.DEFAULT_LIBRARY) -> dict:
     p = _path(root)
-    if not p.exists():
-        return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+        st = p.stat()
+    except OSError:
+        _LOAD_CACHE.pop(str(p), None)
         return {}
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _LOAD_CACHE.get(str(p))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    _LOAD_CACHE[str(p)] = (key, data)
+    return data
 
 
 def save(cache: dict, root: Path | str = store.DEFAULT_LIBRARY) -> None:
@@ -553,7 +569,7 @@ def rebuild(engine: Engine, session: SourceSession, units: list[dict],
 
     entry = cache_entry(session, units, result["chapters"])
     with SAVE_LOCK:
-        cache = load(root)                 # 锁内重新读，避免丢更新
+        cache = dict(load(root))           # 锁内重新读，避免丢更新；复制一份，别改缓存里的原字典
         cache[session.session_id] = entry  # 只改本会话，保留别人的条目
         save(cache, root)                  # RLock 可重入；内部备份 + 原子写
     return result

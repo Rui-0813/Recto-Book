@@ -19,6 +19,8 @@ live 那边每次 glob —— 这正是我们想要的：**用户刚发的消息
 
 from __future__ import annotations
 
+import time
+
 from .base import Source
 from .builtin import BuiltinSource
 from .claude_code import ClaudeCodeSource
@@ -44,6 +46,10 @@ class SourceRegistry(Source):
         )
         #: session_id -> 适配器。任何一次扫描都会整表替换。
         self._index: dict[str, Source] = {}
+        #: 查不到又刚扫过的 sid -> 记录时间（秒）。布局里残留的已清理 id
+        #: 会被反复查询，每次查不到都重扫全部适配器太贵；2 秒内的「查无
+        #: 此人」直接返回，和各个适配器清单的 TTL 保持一致。
+        self._missing: dict[str, float] = {}
 
     # ── 内部 ──────────────────────────────────────────────────────────
 
@@ -72,8 +78,19 @@ class SourceRegistry(Source):
         hit = self._index.get(session_id)
         if hit is not None:
             return hit
+        now = time.monotonic()
+        miss_at = self._missing.get(session_id)
+        if miss_at is not None and now - miss_at < 2.0:
+            return None
         self._scan()
-        return self._index.get(session_id)
+        hit = self._index.get(session_id)
+        if hit is None:
+            if len(self._missing) > 1024:
+                cutoff = now - 2.0
+                self._missing = {k: v for k, v in self._missing.items()
+                                 if v >= cutoff}
+            self._missing[session_id] = now
+        return hit
 
     def get(self, name: str) -> Source | None:
         """按适配器名字取实例（例如写侧要拿 ``live``）。"""

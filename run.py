@@ -1588,6 +1588,13 @@ def main() -> int:
     # configured=false 时前端还会问用户一次。Claude 用原来的专用存档，
     # Kimi / Gemini / DeepSeek 走通用的 session_backup。
     def _auto_backup_all() -> None:
+        # 等书架预热完再扫描/复制会话文件：备份会和预热同时读几百 MB 的
+        # 会话目录，两个线程抢磁盘只会把用户等的首屏拖慢。备份本身就在
+        # 后台，晚几秒开始不影响任何界面。
+        try:
+            warm.join()
+        except RuntimeError:
+            pass
         try:
             claude_backup.auto_run()
         finally:

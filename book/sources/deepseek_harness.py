@@ -26,7 +26,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import time
 from datetime import datetime, timezone
@@ -91,14 +90,31 @@ def _ms_iso(ms) -> str:
 
 
 def _decompress(path: Path) -> str:
-    """读 zstd 压缩的 JSONL。解不开时抛 OSError 交给注册表跳过。"""
+    """读 zstd 压缩的 JSONL。解不开时抛 OSError 交给注册表跳过。
+
+    ⚠ 文件是**追加写**的：每次写入都追加一个独立的 zstd frame，实测一场
+    7 MB 的会话有 3000 多个 frame。别再用 ``zstd.decompress(data)`` ——
+    它每遇到一个 frame 就新建 decompressor、把剩余字节整段切片复制，
+    复杂度是 O(帧数 × 文件大小)：单文件 6.7 秒，冷启动 40 秒里 28 秒
+    耗在这。流式读（``zstd.open``）逐帧推进、不复制剩余数据，同一
+    文件 0.09 秒。
+    """
     if _zstd is None:                   # pragma: no cover - 环境问题
         raise OSError("当前 Python 不支持 zstd（需要 3.14+ 或 zstandard 包）")
-    data = path.read_bytes()
     try:
-        raw = _zstd.decompress(data)
-    except AttributeError:              # zstandard 包的 API 形状不同
-        raw = _zstd.ZstdDecompressor().decompress(data)  # type: ignore[attr-defined]
+        if getattr(_zstd, "__name__", "") == "compression.zstd":
+            with _zstd.open(path, "rb") as fh:
+                raw = fh.read()
+        else:                           # 第三方 zstandard 包
+            with path.open("rb") as fh:
+                reader = _zstd.ZstdDecompressor().stream_reader(
+                    fh, read_across_frames=True)
+                with reader:
+                    raw = reader.read()
+    except OSError:
+        raise
+    except Exception as exc:            # ZstdError 等 → 按"读不了"处理
+        raise OSError(str(exc)) from exc
     return raw.decode("utf-8", errors="replace")
 
 
@@ -134,8 +150,18 @@ class DeepSeekSource(Source):
             backup_root = Path(anchor) / "session-backups" / self.name
         self.backup_root = Path(backup_root)
         self._cache: tuple[float, dict[str, dict]] | None = None
+        #: 清单缓存（秒）：和别的来源一样，2 秒内不重复 stat 每个文件取标题。
+        self._list_cache: tuple[float, list[tuple[str, str]]] | None = None
         #: sid -> ((mtime_ns, size), title)：文件没变就不重复解压。
         self._title_cache: dict[str, tuple[tuple[int, int], str]] = {}
+        #: 标题的磁盘缓存：冷启动取标题要把所有 zstd 解一遍（本机 0.9 秒），
+        #: 文件没变就复用上次的标题。只在用默认根目录（生产）时启用；
+        #: 测试传自定义 root 时隔离在测试目录下，不写真实书库。
+        self._title_cache_path: Path | None = (
+            None if custom
+            else paths.library_root() / "cache" / "deepseek-titles.json")
+        self._title_disk: dict | None = None
+        self._title_disk_dirty = False
 
     # ── 会话发现 ──────────────────────────────────────────────────────
 
@@ -180,37 +206,97 @@ class DeepSeekSource(Source):
         except OSError:
             return (0, 0)
 
+    def _titles_disk(self) -> dict:
+        if self._title_disk is not None:
+            return self._title_disk
+        data: dict = {}
+        if self._title_cache_path is not None:
+            try:
+                raw = json.loads(
+                    self._title_cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = raw
+            except (OSError, ValueError):
+                data = {}
+        self._title_disk = data
+        return data
+
+    def _save_titles_disk(self) -> None:
+        if (self._title_cache_path is None or not self._title_disk_dirty
+                or self._title_disk is None):
+            return
+        path = self._title_cache_path
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(self._title_disk, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(path)
+            self._title_disk_dirty = False
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _title_of(self, sid: str, entry: dict) -> str:
-        """解压后扫标题。标题是事件流的一部分，只能整份解。"""
+        """解压后扫标题。标题是事件流的一部分，只能整份解。
+
+        标题取**最后一次**带值的 ``session/title`` 事件 —— 所以从后往前
+        找那一行就够了，不用 splitlines 把整份（24 MB）切成几千行。
+        """
         stamp = self._stamp(entry)
         hit = self._title_cache.get(sid)
         if hit is not None and hit[0] == stamp:
             return hit[1]
+        disk = self._titles_disk()
+        saved = disk.get(sid)
+        if (isinstance(saved, list) and len(saved) == 3
+                and saved[0] == stamp[0] and saved[1] == stamp[1]):
+            title = str(saved[2] or "")
+            self._title_cache[sid] = (stamp, title)
+            return title
         title = ""
         try:
-            for line in _decompress(entry["path"]).splitlines():
-                line = line.strip()
-                if not line or '"session/title"' not in line:
-                    continue
+            text = _decompress(entry["path"])
+        except OSError:
+            text = ""
+        if text:
+            pos = text.rfind('"session/title"')
+            while pos != -1:
+                start = text.rfind("\n", 0, pos) + 1
+                end = text.find("\n", pos)
+                line = text[start:end if end != -1 else len(text)].strip()
                 try:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
-                    continue
-                if rec.get("type") == "session/title":
-                    value = str((rec.get("data") or {}).get("title") or "").strip()
+                    rec = None
+                if isinstance(rec, dict) and rec.get("type") == "session/title":
+                    value = str(
+                        (rec.get("data") or {}).get("title") or "").strip()
                     if value:
                         title = value
-        except OSError:
-            title = ""
+                        break
+                pos = text.rfind('"session/title"', 0, pos)
         title = _clip_title(title)
         self._title_cache[sid] = (stamp, title)
+        if self._title_cache_path is not None:
+            disk[sid] = [stamp[0], stamp[1], title]
+            self._title_disk_dirty = True
         return title
 
     # ── Source 接口 ───────────────────────────────────────────────────
 
     def list_sessions(self) -> list[tuple[str, str]]:
-        return [(sid, self._title_of(sid, entry))
-                for sid, entry in self._sessions().items()]
+        now = time.monotonic()
+        if (self._list_cache is not None
+                and now - self._list_cache[0] < self._FILE_TTL):
+            return self._list_cache[1]
+        pairs = [(sid, self._title_of(sid, entry))
+                 for sid, entry in self._sessions().items()]
+        self._save_titles_disk()
+        self._list_cache = (now, pairs)
+        return pairs
 
     def read_session(self, session_id: str) -> SourceSession:
         entry = self._sessions().get(str(session_id or ""))
@@ -249,7 +335,9 @@ class DeepSeekSource(Source):
             return None
         return {
             "mime": str(att.get("mediaType") or "image/png"),
-            "data": base64.b64encode(raw).decode("ascii"),
+            # 直接给原始字节：附件仓库里本来就是二进制，再 base64 编码一遍
+            # 只会和 media 的解码相互抵消（实测 679 张图浪费 0.6 秒）。
+            "data": raw,
             "width": int(att.get("width") or 0),
             "height": int(att.get("height") or 0),
         }
